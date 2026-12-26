@@ -636,6 +636,8 @@ enum Engine {
         var originalBytes: Int64
         var compressedBytes: Int64
         var rebound: Int
+        var retained: String?
+        var freedBytes: Int64
     }
 
     enum GameCompressError: Error {
@@ -644,7 +646,7 @@ enum Engine {
     }
 
     /// Compresses a local `.nsp` or `.xci` into a 256 KiB-aligned block `.nsz` beside it,
-    /// rebinds any `DMSRC002` DirectArchive sidecars, and removes the source only after verification.
+    /// Rebinds DirectArchive sidecars. An XCI is kept because only its secure partition is converted.
     /// Blocking and long: always call off the main thread.
     static func compressGame(
         path: String,
@@ -688,7 +690,9 @@ enum Engine {
             newPath: newPath,
             originalBytes: orig,
             compressedBytes: comp,
-            rebound: rebound
+            rebound: rebound,
+            retained: obj["retained"] as? String,
+            freedBytes: (obj["freed_bytes"] as? NSNumber)?.int64Value ?? 0
         ))
     }
 

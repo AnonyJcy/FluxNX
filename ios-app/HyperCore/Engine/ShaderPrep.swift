@@ -92,6 +92,25 @@ final class ShaderPrep: ObservableObject {
     /// a storage « Vider » or trash deletes off the main thread (`Storage.removeOffMain`): the delete buttons stay off and the preparation waits until it
     /// is done.  The item was renamed to a `.trash-*` sibling on the main actor first (`Storage.moveToTrash`), so a build or a game need not wait
     @Published private(set) var clearing = false
+    // Unlike trash deletion, maintenance works on live containers or the shared CAS.
+    // The main actor reserves both directions before any asynchronous work starts.
+    @Published private(set) var storageMaintenance = false
+
+    func beginStorageMaintenance(chain: ChainRunner, shelf: Shelf) -> Bool {
+        guard !storageMaintenance, !clearing, !busyElsewhere, !starting, current == nil,
+              resetting == 0, !refillHold, !BootRefill.shared.isBusy,
+              !chain.running, !RunJournal.running, chain.pausedContainer == nil,
+              ResumeBuild.shared.note == nil, ChainRunner.startBlocker == nil,
+              !shelf.storageInUse, GamesFolder.shared.preparing == nil else { return false }
+        storageMaintenance = true
+        setClearing(true)
+        return true
+    }
+
+    func endStorageMaintenance() {
+        storageMaintenance = false
+        setClearing(false)
+    }
     /// the queue stopped (a cancel, or it was loaded at launch): « Reprendre la file » starts it
     @Published private(set) var stopped = true
     /// `started(rc: -2)` retries left: the run in the way ends without a `setBusy(false)` when Swift never knew of it
@@ -509,6 +528,7 @@ final class ShaderPrep: ObservableObject {
     /// The game's run under way ends first (its last rows are written when it ends: a reset before that would see `prepare.tsv` come back),
     /// as for an environment change: the other games' queue is not stopped, and the game goes back to the head of the queue.
     func reset(_ id: String) {
+        guard !storageMaintenance else { return }
         let key = id.uppercased()
         let docsPath = Engine.documents.path
         if heldPause == key { heldPause = nil }   // « Refaire » asks for the work: a pause kept across a game or a build does not outlive it
@@ -601,7 +621,7 @@ final class ShaderPrep: ObservableObject {
     /// Before « Jouer » compiles the boot head again (`BootRefill`): the run under way is stopped as for an environment change and nothing starts until `endRefill`.
     /// Never overwrites `busyElsewhere`: if a build or game started while waiting, `beginRefill` clears `refillHold` and returns false.
     func beginRefill() async -> Bool {
-        guard !busyElsewhere else { return false }
+        guard !busyElsewhere, !storageMaintenance else { return false }
         refillHold = true
         let ok = await quiesceRun()
         if !ok || busyElsewhere {

@@ -2261,6 +2261,7 @@ pub mod shaders {
     use super::*;
     use ibuilder_pipeline::log::Log;
     use ibuilder_shaderbuild::live::{LiveEntry as BEntry, live_translate};
+    pub use ibuilder_shaderbuild::packcas::trim_translation_cache;
     use ibuilder_shaderbuild::tools::{FnTools, ToolRun};
     use ibuilder_shaderbuild::{BuildEnv, BuildOptions, Finisher, build};
     use std::sync::mpsc;

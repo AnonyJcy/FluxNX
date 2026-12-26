@@ -1139,6 +1139,11 @@ pub unsafe extern "C" fn ibuilder_reassemble_host(
             set_error("ibuilder_reassemble_host: a run is already in progress on this handle");
             return E_BUSY;
         }
+        let Ok(_storage) = unpack::STORAGE_ACCESS.try_read() else {
+            h.running.store(false, Ordering::SeqCst);
+            set_error("ibuilder_reassemble_host: storage maintenance in progress");
+            return E_BUSY;
+        };
         struct Done<'a>(&'a Ibuilder);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
@@ -1190,6 +1195,11 @@ pub unsafe extern "C" fn ibuilder_run_chain(h: *mut Ibuilder, config_path: *cons
             set_error("ibuilder_run_chain: a run is already in progress on this handle");
             return E_BUSY;
         }
+        let Ok(_storage) = unpack::STORAGE_ACCESS.try_read() else {
+            h.running.store(false, Ordering::SeqCst);
+            set_error("ibuilder_run_chain: storage maintenance in progress");
+            return E_BUSY;
+        };
         struct Done<'a>(&'a Ibuilder);
         impl Drop for Done<'_> {
             fn drop(&mut self) {

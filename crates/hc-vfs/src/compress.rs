@@ -1,23 +1,22 @@
 //! On-device `.nsp` / `.xci` → block-compressed `.nsz` (`NCZBLOCK`, 256 KiB blocks) compressor.
 //!
-//! Aligns `NCZBLOCK` to `2^18 = 256 KiB` — matching [`crate::direct::Config::block`] 1:1 so
-//! DirectArchive random reads suffer zero read amplification, ~0.2 ms decode on Apple Silicon,
-//! and 4× smaller per-worker LRU memory compared to 1 MiB blocks.
+//! The default block size matches [`crate::direct::Config::block`]. Reads may cross block
+//! boundaries because the compressed stream starts after the NCA prefix.
 //!
 //! Safety guarantees:
-//! * Never modifies the source `.nsp` / `.xci` — writes atomically to `<dest>.part`.
+//! * Opens the source read-only and exclusively creates `<dest>.part`.
 //! * Only compresses eligible `.nca` entries (`>= 1 MiB`, non-sparse, non-BKTR, encryption None /
 //!   AesCtr / AesCtrSkipLayerHash with available key). All other entries (`.tik`, `.cert`, `.xml`,
-//!   `.cnmt.nca`, small NCAs, BKTR updates, sparse NCAs, already-compressed `.ncz`) are copied
-//!   verbatim.
+//!   small NCAs, BKTR updates, sparse NCAs) are copied verbatim.
 //! * Rejects outputs that save less than `min_savings_pct` (default 5%), cleaning up `.part`.
-//! * Validates every written `.ncz` entry with [`crate::ncz::Ncz::open_with`] before returning.
+//! * Checks the output directory and every virtual NCA and verbatim byte against the source.
 
 #![deny(unsafe_code)]
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use hc_keys::Keys;
@@ -48,8 +47,25 @@ const TICKET_TITLE_KEY_AT: u64 = 0x180;
 const TICKET_TITLE_KEY_TYPE_AT: u64 = 0x281;
 const TICKET_RIGHTS_ID_AT: u64 = 0x2A0;
 
-/// Progress callback: `(bytes_processed, total_bytes) -> continue`. Return `false` to cancel.
+/// Progress callback: `(bytes_processed, total_bytes) -> continue`. Each source entry counts
+/// once for writing and once for verification. Return `false` to cancel either phase.
 pub type Progress<'a> = &'a mut dyn FnMut(u64, u64) -> bool;
+
+struct Work<'a> {
+    done: u64,
+    total: u64,
+    progress: Progress<'a>,
+}
+
+impl Work<'_> {
+    fn advance(&mut self, bytes: u64) -> Result<(), Error> {
+        self.done += bytes;
+        if !(self.progress)(self.done, self.total) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -78,6 +94,20 @@ pub struct Report {
     pub compressed_bytes: u64,
     /// Pairs of `(old_nca_name, new_ncz_name)` for entries that were compressed.
     pub renamed_entries: Vec<(String, String)>,
+    verified_file: (u64, u64, std::time::SystemTime),
+}
+
+impl Report {
+    /// Recheck the identity of the exact file read during verification, including
+    /// when the caller publishes it under a second name on the same volume.
+    pub fn matches_output(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.len() == self.compressed_bytes
+                && m.modified()
+                    .is_ok_and(|t| (m.dev(), m.ino(), t) == self.verified_file)
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -214,10 +244,14 @@ fn read_hfs0(f: &File, at: u64, end: u64) -> Result<hfs0::Hfs0, Error> {
     Ok(hfs0::Hfs0::parse(&t, end, at)?)
 }
 
-fn list_container_entries(f: &mut File, len: u64) -> Result<Vec<SrcEntry>, Error> {
+fn list_container_entries(f: &mut File, len: u64, path: &Path) -> Result<Vec<SrcEntry>, Error> {
     let kind = container::detect(f, len)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
     match kind {
-        container::Kind::Nsp => {
+        container::Kind::Nsp if ext.eq_ignore_ascii_case("nsp") => {
             let pfs = read_pfs0(f, 0, len)?;
             Ok(pfs
                 .entries
@@ -229,18 +263,29 @@ fn list_container_entries(f: &mut File, len: u64) -> Result<Vec<SrcEntry>, Error
                 })
                 .collect())
         }
-        container::Kind::Xci { root } => {
+        container::Kind::Xci { root } if ext.eq_ignore_ascii_case("xci") => {
             let top = read_hfs0(f, root, len)?;
+            let mut names = HashSet::new();
+            if top
+                .partitions
+                .iter()
+                .any(|p| !names.insert(p.name.to_ascii_lowercase()))
+            {
+                return Err(Error::Bad("duplicate XCI partition name".into()));
+            }
             let sec = top
                 .find(hfs0::secure_partition_name())
                 .ok_or_else(|| Error::Bad("XCI missing secure partition".into()))?;
             let inner = read_hfs0(f, sec.offset, sec.offset + sec.size)?;
-            if inner
-                .partitions
-                .iter()
-                .any(|e| Path::new(&e.name).extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("ncz")))
-            {
-                return Err(Error::Unsupported("container is already compressed (.xcz)".into()));
+            if inner.partitions.iter().any(|e| {
+                Path::new(&e.name)
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case("ncz"))
+            }) {
+                return Err(Error::Unsupported(
+                    "container is already compressed (.xcz)".into(),
+                ));
             }
             Ok(inner
                 .partitions
@@ -252,9 +297,12 @@ fn list_container_entries(f: &mut File, len: u64) -> Result<Vec<SrcEntry>, Error
                 })
                 .collect())
         }
-        container::Kind::Nsz { .. } | container::Kind::Ncz => {
-            Err(Error::Unsupported("container is already compressed (.nsz/.ncz)".into()))
-        }
+        container::Kind::Nsp | container::Kind::Xci { .. } => Err(Error::Unsupported(
+            "container format does not match file extension".into(),
+        )),
+        container::Kind::Nsz { .. } | container::Kind::Ncz => Err(Error::Unsupported(
+            "container is already compressed (.nsz/.ncz)".into(),
+        )),
         container::Kind::Unknown => Err(Error::Unsupported("unsupported container format".into())),
     }
 }
@@ -513,25 +561,8 @@ fn decrypt_nca_window(spans: &[NczSpan], nca_off: u64, buf: &mut [u8]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_ncz_entry(
-    src: &File,
-    entry: &SrcEntry,
-    plan: &NcaPlan,
-    opts: &Options,
-    out: &File,
-    at: u64,
-    done: &mut u64,
-    total: u64,
-    progress: Progress<'_>,
-) -> Result<u64, Error> {
-    // 1. Copy first 0x4000 bytes verbatim (encrypted NCA header).
-    let mut header = vec![0u8; ncz::HEADER_LEN];
-    src.read_exact_at(&mut header, entry.offset)?;
-    out.write_all_at(&header, at)?;
-
-    // 2. Write NCZSECTN table.
-    let mut sectn = Vec::with_capacity(0x10 + 0x40 * plan.spans.len());
+fn ncz_metadata(plan: &NcaPlan, block_exp: u8) -> Result<(Vec<u8>, u64), Error> {
+    let mut sectn = Vec::with_capacity(0x10 + 0x40 * plan.spans.len() + 24);
     sectn.extend_from_slice(b"NCZSECTN");
     sectn.extend_from_slice(&(plan.spans.len() as u64).to_le_bytes());
     for s in &plan.spans {
@@ -546,30 +577,39 @@ fn write_ncz_entry(
         }
         sectn.extend_from_slice(&ctr);
     }
-    let sectn_at = at + ncz::HEADER_LEN as u64;
-    out.write_all_at(&sectn, sectn_at)?;
+    let body_len = plan.nca_size - ncz::HEADER_LEN as u64;
+    let blocks = body_len.div_ceil(1u64 << block_exp);
+    if blocks == 0 || blocks > MAX_BLOCKS {
+        return Err(Error::Bad(format!("implausible block count ({blocks})")));
+    }
+    sectn.extend_from_slice(b"NCZBLOCK");
+    sectn.extend_from_slice(&[2, 1, 0, block_exp]);
+    sectn.extend_from_slice(&(blocks as u32).to_le_bytes());
+    sectn.extend_from_slice(&body_len.to_le_bytes());
+    Ok((sectn, blocks))
+}
 
-    // 3. Write NCZBLOCK header and reserve block-size table.
+fn write_ncz_entry(
+    src: &File,
+    entry: &SrcEntry,
+    plan: &NcaPlan,
+    opts: &Options,
+    out: &File,
+    at: u64,
+    work: &mut Work<'_>,
+) -> Result<u64, Error> {
+    let mut header = vec![0u8; ncz::HEADER_LEN];
+    src.read_exact_at(&mut header, entry.offset)?;
+    out.write_all_at(&header, at)?;
+    work.advance(header.len() as u64)?;
+
     let block_size = 1usize << opts.block_exp;
     let body_len = plan.nca_size - ncz::HEADER_LEN as u64;
-    let blocks = body_len.div_ceil(block_size as u64);
-    if blocks == 0 || blocks > MAX_BLOCKS {
-        return Err(Error::Bad(format!(
-            "{}: implausible block count ({blocks})",
-            entry.name
-        )));
-    }
-    let mut bh = Vec::with_capacity(24);
-    bh.extend_from_slice(b"NCZBLOCK");
-    bh.extend_from_slice(&[2, 1, 0, opts.block_exp]);
-    bh.extend_from_slice(&(blocks as u32).to_le_bytes());
-    bh.extend_from_slice(&body_len.to_le_bytes());
-    let bh_at = sectn_at + sectn.len() as u64;
-    out.write_all_at(&bh, bh_at)?;
-
-    let sizes_at = bh_at + bh.len() as u64;
+    let (metadata, blocks) = ncz_metadata(plan, opts.block_exp)?;
+    let metadata_at = at + ncz::HEADER_LEN as u64;
+    out.write_all_at(&metadata, metadata_at)?;
+    let mut sizes_at = metadata_at + metadata.len() as u64;
     let mut cursor = sizes_at + 4 * blocks;
-    let mut sizes: Vec<u8> = Vec::with_capacity((blocks.min(1 << 16) as usize) * 4);
 
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -577,6 +617,7 @@ fn write_ncz_entry(
         .clamp(1, 6);
     let batch_blocks = (BATCH_BYTES / block_size).max(1);
     let mut input = vec![0u8; batch_blocks * block_size];
+    let mut sizes = Vec::with_capacity(batch_blocks * 4);
     let mut pos = 0u64;
     let level = opts.zstd_level;
 
@@ -601,34 +642,29 @@ fn write_ncz_entry(
             }
         });
 
+        sizes.clear();
         for (c, p) in chunks.iter().zip(packed) {
             let data: &[u8] = p.as_deref().unwrap_or(c);
             out.write_all_at(data, cursor)?;
             cursor += data.len() as u64;
             sizes.extend_from_slice(&(data.len() as u32).to_le_bytes());
         }
+        out.write_all_at(&sizes, sizes_at)?;
+        sizes_at += sizes.len() as u64;
         pos += n as u64;
-        *done += n as u64;
-        if !progress(*done, total) {
-            return Err(Error::Cancelled);
-        }
+        work.advance(n as u64)?;
     }
 
-    out.write_all_at(&sizes, sizes_at)?;
-    *done += ncz::HEADER_LEN as u64;
     Ok(cursor)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn copy_verbatim(
     src: &File,
     src_off: u64,
     len: u64,
     out: &File,
     mut dst_off: u64,
-    done: &mut u64,
-    total: u64,
-    progress: Progress<'_>,
+    work: &mut Work<'_>,
 ) -> Result<(), Error> {
     let mut buf = vec![0u8; COPY_CHUNK.min(len as usize).max(1)];
     let mut rem = len;
@@ -640,10 +676,7 @@ fn copy_verbatim(
         pos += n as u64;
         dst_off += n as u64;
         rem -= n as u64;
-        *done += n as u64;
-        if !progress(*done, total) {
-            return Err(Error::Cancelled);
-        }
+        work.advance(n as u64)?;
     }
     Ok(())
 }
@@ -657,10 +690,40 @@ pub fn output_nsz_path(src: &Path) -> Option<PathBuf> {
     Some(src.with_extension("nsz"))
 }
 
+struct Part<'a> {
+    path: &'a Path,
+    file: File,
+    keep: bool,
+}
+
+impl Part<'_> {
+    // Never follow a symlink or remove a replacement installed while the callback ran.
+    fn owns_path(&self) -> bool {
+        match (self.file.metadata(), fs::symlink_metadata(self.path)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+}
+
+impl Drop for Part<'_> {
+    fn drop(&mut self) {
+        if !self.keep && self.owns_path() {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
+struct EntryPlan {
+    src: SrcEntry,
+    name: String,
+    nca: Option<NcaPlan>,
+}
+
 /// Compresses a `.nsp` or `.xci` container into a block-compressed `.nsz` at `part_out`.
 ///
 /// The caller owns renaming `part_out` to its final `.nsz` path (after optional sidecar rebinding).
-/// On any error (including cancellation or insufficient savings), `part_out` is removed.
+/// `part_out` must not exist. On error, only the file created by this call is cleaned up.
 pub fn compress_to_nsz_part(
     src_path: &Path,
     part_out: &Path,
@@ -679,41 +742,63 @@ pub fn compress_to_nsz_part(
 
     let mut src = File::open(src_path)?;
     let original_bytes = src.metadata()?.len();
-    let entries = list_container_entries(&mut src, original_bytes)?;
+    let entries = list_container_entries(&mut src, original_bytes, src_path)?;
     let tickets = collect_tickets(&src, &entries);
 
-    let mut plans: Vec<(SrcEntry, String, Option<NcaPlan>)> = Vec::with_capacity(entries.len());
+    let mut plans = Vec::with_capacity(entries.len());
     let mut renamed_entries = Vec::new();
+    let mut src_names = HashSet::new();
+    let mut out_names = HashSet::new();
     let mut total = 0u64;
 
     for e in entries {
-        total = total.saturating_add(e.size);
-        if let Some(plan) = plan_nca(&src, &e, keys, &hdr_key, &tickets) {
+        total = total
+            .checked_add(e.size)
+            .and_then(|n| n.checked_add(e.size))
+            .ok_or_else(|| Error::Bad("container work size overflow".into()))?;
+        if !src_names.insert(e.name.to_ascii_lowercase()) {
+            return Err(Error::Bad(format!("duplicate source entry: {}", e.name)));
+        }
+        let nca = plan_nca(&src, &e, keys, &hdr_key, &tickets);
+        let name = if nca.is_some() {
             let new_name = nca_to_ncz_name(&e.name);
             renamed_entries.push((e.name.clone(), new_name.clone()));
-            plans.push((e, new_name, Some(plan)));
+            new_name
         } else {
-            let name = e.name.clone();
-            plans.push((e, name, None));
+            e.name.clone()
+        };
+        if !out_names.insert(name.to_ascii_lowercase()) {
+            return Err(Error::Bad(format!("duplicate output entry: {name}")));
         }
+        plans.push(EntryPlan { src: e, name, nca });
     }
 
     if renamed_entries.is_empty() {
         return Err(Error::NothingCompressible);
     }
 
-    let result = (|| -> Result<u64, Error> {
-        let out = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+    let mut part = Part {
+        path: part_out,
+        file: OpenOptions::new()
+            .create_new(true)
+            .read(true)
             .write(true)
-            .open(part_out)?;
-
+            .open(part_out)?,
+        keep: false,
+    };
+    let mut work = Work {
+        done: 0,
+        total,
+        progress,
+    };
+    work.advance(0)?;
+    let out = &part.file;
+    let (compressed_bytes, directory) = {
         let mut names = Vec::new();
         let mut name_off = Vec::with_capacity(plans.len());
-        for (_, out_name, _) in &plans {
+        for plan in &plans {
             name_off.push(names.len() as u32);
-            names.extend_from_slice(out_name.as_bytes());
+            names.extend_from_slice(plan.name.as_bytes());
             names.push(0);
         }
         let table = 0x10 + 0x18 * plans.len();
@@ -722,19 +807,18 @@ pub fn compress_to_nsz_part(
         }
         let data_start = (table + names.len()) as u64;
 
-        let mut done = 0u64;
         let mut at = data_start;
         let mut sizes = Vec::with_capacity(plans.len());
 
-        for (e, _, plan) in &plans {
+        for plan in &plans {
             let start = at;
-            match plan {
+            match &plan.nca {
                 Some(p) => {
-                    at = write_ncz_entry(&src, e, p, opts, &out, at, &mut done, total, progress)?;
+                    at = write_ncz_entry(&src, &plan.src, p, opts, out, at, &mut work)?;
                 }
                 None => {
-                    copy_verbatim(&src, e.offset, e.size, &out, at, &mut done, total, progress)?;
-                    at += e.size;
+                    copy_verbatim(&src, plan.src.offset, plan.src.size, out, at, &mut work)?;
+                    at += plan.src.size;
                 }
             }
             sizes.push(at - start);
@@ -756,15 +840,7 @@ pub fn compress_to_nsz_part(
         h.extend_from_slice(&names);
         out.write_all_at(&h, 0)?;
         out.sync_all()?;
-        Ok(at)
-    })();
-
-    let compressed_bytes = match result {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = fs::remove_file(part_out);
-            return Err(e);
-        }
+        (at, h)
     };
 
     // Enforce minimum savings threshold so already-compressed games aren't pointlessly churned.
@@ -773,58 +849,141 @@ pub fn compress_to_nsz_part(
         || (opts.min_savings_pct > 0
             && saved.saturating_mul(100) < original_bytes.saturating_mul(opts.min_savings_pct))
     {
-        let _ = fs::remove_file(part_out);
         return Err(Error::TooLittleSavings {
             original_bytes,
             compressed_bytes,
         });
     }
 
-    // Verify PFS0 table and every written .ncz entry opens cleanly with NCZBLOCK layout.
-    if let Err(e) = verify_nsz(part_out, opts.block_exp) {
-        let _ = fs::remove_file(part_out);
-        return Err(e);
-    }
-
-    Ok(Report {
+    let metadata = out.metadata()?;
+    let report = Report {
         original_bytes,
         compressed_bytes,
         renamed_entries,
-    })
+        verified_file: (metadata.dev(), metadata.ino(), metadata.modified()?),
+    };
+    verify_nsz(&src, out, &plans, &directory, opts.block_exp, &mut work)?;
+    if !report.matches_output(part_out) {
+        return Err(Error::Bad(
+            "temporary output changed during verification".into(),
+        ));
+    }
+    part.keep = true;
+    Ok(report)
 }
 
-fn verify_nsz(path: &Path, expected_block_exp: u8) -> Result<(), Error> {
-    let f = File::open(path)?;
-    let len = f.metadata()?.len();
-    let pfs = read_pfs0(&f, 0, len)?;
-    let mut ncz_count = 0usize;
-    for e in &pfs.entries {
-        if Path::new(&e.name)
-            .extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|x| x.eq_ignore_ascii_case("ncz"))
-        {
-            let z = Ncz::open_with(&f, e.offset, e.size, &e.name, ncz::Envelope::Pfs0, false)?;
-            match z.layout() {
-                ncz::Layout::Blocks { block_size, .. }
-                    if block_size == (1u64 << expected_block_exp) => {}
-                other => {
-                    return Err(Error::Bad(format!(
-                        "verification failed for {}: unexpected layout {other:?}",
-                        e.name
-                    )));
-                }
-            }
-            // Spot-read start and end of the virtual NCA stream to confirm zstd blocks decode.
-            let mut probe = [0u8; 64];
-            let tail_at = z.len().saturating_sub(probe.len() as u64);
-            z.read_at(ncz::HEADER_LEN as u64, &mut probe)?;
-            z.read_at(tail_at, &mut probe)?;
-            ncz_count += 1;
+fn verify_ncz_metadata(
+    out: &File,
+    e: &crate::Entry,
+    plan: &NcaPlan,
+    block_exp: u8,
+) -> Result<Ncz, Error> {
+    let (metadata, blocks) = ncz_metadata(plan, block_exp)?;
+    let mut stored = vec![0; metadata.len()];
+    out.read_exact_at(&mut stored, e.offset + ncz::HEADER_LEN as u64)?;
+    if stored != metadata {
+        return Err(Error::Bad(format!(
+            "{}: NCZ section or block header mismatch",
+            e.name
+        )));
+    }
+    let z = Ncz::open_with(out, e.offset, e.size, &e.name, ncz::Envelope::Pfs0, false)?;
+    let layout = ncz::Layout::Blocks {
+        block_size: 1u64 << block_exp,
+        blocks: blocks as u32,
+    };
+    // Check the reader's interpretation independently of the writer's serialization.
+    let sections_match = z.sections().iter().copied().eq(plan.spans.iter().map(|s| {
+        let mut counter = [0; 16];
+        counter[..8].copy_from_slice(&s.upper.to_be_bytes());
+        ncz::Section {
+            offset: s.offset,
+            size: s.size,
+            crypto: if s.crypto_type == 3 {
+                ncz::Crypto::Ctr
+            } else {
+                ncz::Crypto::None
+            },
+            key: s.key,
+            counter,
+        }
+    }));
+    if z.len() != plan.nca_size || z.layout() != layout || !sections_match {
+        return Err(Error::Bad(format!(
+            "{}: NCZ length, layout or section mismatch",
+            e.name
+        )));
+    }
+    Ok(z)
+}
+
+fn verify_nsz(
+    src: &File,
+    out: &File,
+    plans: &[EntryPlan],
+    directory: &[u8],
+    block_exp: u8,
+    work: &mut Work<'_>,
+) -> Result<(), Error> {
+    // Reuse two fixed windows for every entry; Ncz owns its bounded block index and cache.
+    let window = (1usize << block_exp).clamp(ncz::HEADER_LEN, COPY_CHUNK);
+    let mut expected = vec![0; window];
+    let mut actual = vec![0; window];
+    for (i, chunk) in directory.chunks(window).enumerate() {
+        out.read_exact_at(&mut actual[..chunk.len()], (i * window) as u64)?;
+        if &actual[..chunk.len()] != chunk {
+            return Err(Error::Bad("PFS0 directory mismatch".into()));
         }
     }
-    if ncz_count == 0 {
-        return Err(Error::Bad("verification found zero .ncz entries".into()));
+    let len = out.metadata()?.len();
+    let pfs = Pfs0::parse(directory, len)?;
+    if pfs.entries.len() != plans.len() || pfs.data_start != directory.len() as u64 {
+        return Err(Error::Bad("PFS0 directory size mismatch".into()));
+    }
+    let mut next = pfs.data_start;
+    for (e, plan) in pfs.entries.iter().zip(plans) {
+        if e.name != plan.name
+            || e.offset != next
+            || (plan.nca.is_none() && e.size != plan.src.size)
+        {
+            return Err(Error::Bad(format!("{}: PFS0 entry mismatch", plan.name)));
+        }
+        next = e.end();
+        let ncz = match &plan.nca {
+            Some(p) => Some((verify_ncz_metadata(out, e, p, block_exp)?, p)),
+            None => None,
+        };
+        let mut pos = 0;
+        while pos < plan.src.size {
+            let chunk = match &ncz {
+                Some(_) if pos == 0 => ncz::HEADER_LEN,
+                Some(_) => window.min(1usize << block_exp),
+                None => window,
+            };
+            let n = (plan.src.size - pos).min(chunk as u64) as usize;
+            let want = &mut expected[..n];
+            let got = &mut actual[..n];
+            src.read_exact_at(want, plan.src.offset + pos)?;
+            if let Some((z, p)) = &ncz {
+                // read_at also decrypts sections starting in [0xC00, 0x4000). Apply the
+                // source plan even at offset zero, not just to the compressed body.
+                decrypt_nca_window(&p.spans, pos, want);
+                z.read_at(pos, got)?;
+            } else {
+                out.read_exact_at(got, e.offset + pos)?;
+            }
+            if got != want {
+                return Err(Error::Bad(format!(
+                    "{}: content mismatch in window at {pos:#x}",
+                    e.name
+                )));
+            }
+            pos += n as u64;
+            work.advance(n as u64)?;
+        }
+    }
+    if next != len {
+        return Err(Error::Bad("PFS0 trailing data".into()));
     }
     Ok(())
 }
@@ -842,10 +1001,8 @@ mod tests {
 
     fn tmpdir(tag: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!(
-            "hc-vfs-compress-{}-{tag}-{n}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("hc-vfs-compress-{}-{tag}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -866,7 +1023,11 @@ mod tests {
         let prog = g::program_nca(exefs, &romfs);
         let small_meta = vec![0xAAu8; 8192];
         let nsp = d.join("game.nsp");
-        fs::write(&nsp, g::pfs0(&[("prog.nca", prog), ("meta.cnmt.nca", small_meta)])).unwrap();
+        fs::write(
+            &nsp,
+            g::pfs0(&[("prog.nca", prog), ("meta.cnmt.nca", small_meta)]),
+        )
+        .unwrap();
 
         let keys = g::keys();
         let part = d.join("game.nsz.part");
@@ -877,7 +1038,10 @@ mod tests {
         })
         .unwrap();
         assert!(ticks > 0);
-        assert!(report.compressed_bytes < report.original_bytes / 4, "{report:?}");
+        assert!(
+            report.compressed_bytes < report.original_bytes / 4,
+            "{report:?}"
+        );
         assert_eq!(
             report.renamed_entries,
             vec![("prog.nca".to_string(), "prog.ncz".to_string())]
@@ -1020,6 +1184,185 @@ mod tests {
     }
 
     #[test]
+    fn verification_rejects_decodable_middle_block_and_metadata_or_copy_damage() {
+        let d = tmpdir("corrupt");
+        let nsp = d.join("game.nsp");
+        let part = d.join("game.nsz.part");
+        let prog = g::program_nca(g::exefs(b"M"), &vec![0x42; 2 << 20]);
+        fs::write(
+            &nsp,
+            g::pfs0(&[("prog.nca", prog), ("meta.xml", vec![0xaa; 32])]),
+        )
+        .unwrap();
+        let keys = g::keys();
+        let opts = Options::default();
+        compress_to_nsz_part(&nsp, &part, &keys, &opts, &mut |_, _| true).unwrap();
+
+        let mut src = File::open(&nsp).unwrap();
+        let original = src.metadata().unwrap().len();
+        let hdr_key = keys.get("header_key").unwrap().as32().unwrap();
+        let plans: Vec<_> = list_container_entries(&mut src, original, &nsp)
+            .unwrap()
+            .into_iter()
+            .map(|e| EntryPlan {
+                nca: plan_nca(&src, &e, &keys, hdr_key, &[]),
+                name: if is_nca_name(&e.name) {
+                    nca_to_ncz_name(&e.name)
+                } else {
+                    e.name.clone()
+                },
+                src: e,
+            })
+            .collect();
+        let out = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part)
+            .unwrap();
+        let bytes = fs::read(&part).unwrap();
+        let pfs = Pfs0::parse(&bytes, bytes.len() as u64).unwrap();
+        let e = &pfs.entries[0];
+        let directory = &bytes[..pfs.data_start as usize];
+        let check = || {
+            verify_nsz(
+                &src,
+                &out,
+                &plans,
+                directory,
+                opts.block_exp,
+                &mut Work {
+                    done: 0,
+                    total: original,
+                    progress: &mut |_, _| true,
+                },
+            )
+        };
+
+        // Replace an interior frame with another valid frame of the exact same size.
+        let sections_at = e.offset + ncz::HEADER_LEN as u64;
+        let (meta, count) = ncz_metadata(plans[0].nca.as_ref().unwrap(), opts.block_exp).unwrap();
+        let sizes = sections_at + meta.len() as u64;
+        let mut data = sizes + count * 4;
+        let mut raw_sz = [0u8; 4];
+        let mut target_at = 0;
+        let mut target_len = 0usize;
+        for i in 0..count {
+            out.read_exact_at(&mut raw_sz, sizes + i * 4).unwrap();
+            let len = u32::from_le_bytes(raw_sz) as usize;
+            if i == count / 2 {
+                target_at = data;
+                target_len = len;
+                break;
+            }
+            data += len as u64;
+        }
+        let orig_frame = bytes[target_at as usize..target_at as usize + target_len].to_vec();
+        let alt =
+            zstd::bulk::compress(&vec![0x99u8; 1 << opts.block_exp], opts.zstd_level).unwrap();
+        assert_eq!(alt.len(), target_len);
+        out.write_all_at(&alt, target_at).unwrap();
+        assert!(matches!(check(), Err(Error::Bad(msg)) if msg.contains("content mismatch")));
+        out.write_all_at(&orig_frame, target_at).unwrap();
+        check().unwrap();
+
+        // Prefix corruption, section header corruption, passthrough corruption, directory corruption.
+        for (off, desc) in [
+            (e.offset + 0x10, "prefix"),
+            (sections_at + 0x10, "metadata"),
+            (pfs.entries[1].offset + 4, "verbatim"),
+            (4, "directory"),
+        ] {
+            let b = bytes[off as usize];
+            out.write_all_at(&[b ^ 0xFF], off).unwrap();
+            assert!(check().is_err(), "{desc} corruption must fail verification");
+            out.write_all_at(&[b], off).unwrap();
+        }
+        check().unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn verification_cancel_and_existing_or_replaced_part_are_safe() {
+        let d = tmpdir("ownership");
+        let nsp = d.join("game.nsp");
+        let part = d.join("game.nsz.part");
+        let prog = g::program_nca(g::exefs(b"M"), &big_romfs());
+        fs::write(&nsp, g::pfs0(&[("prog.nca", prog)])).unwrap();
+        let run = |progress: Progress<'_>| {
+            compress_to_nsz_part(&nsp, &part, &g::keys(), &Options::default(), progress)
+        };
+        let mut verify_ticks = 0;
+        let err = run(&mut |done, total| {
+            if done > total / 2 {
+                verify_ticks += 1;
+            }
+            verify_ticks < 3
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert_eq!(verify_ticks, 3);
+        assert!(!part.exists());
+
+        let err = run(&mut |done, total| {
+            if done == total {
+                let file = File::options().write(true).open(&part).unwrap();
+                file.write_all_at(b"bad!", 0).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            }
+            true
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Bad(_)));
+        assert!(!part.exists());
+
+        let err = run(&mut |_, _| {
+            fs::rename(&part, d.join("displaced.part")).unwrap();
+            fs::write(&part, b"another caller").unwrap();
+            false
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert_eq!(fs::read(&part).unwrap(), b"another caller");
+        let err = run(&mut |_, _| true).unwrap_err();
+        assert!(matches!(err, Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists));
+        assert_eq!(fs::read(&part).unwrap(), b"another caller");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mismatched_extensions_and_duplicate_names_are_refused_before_writing() {
+        let d = tmpdir("bad-container");
+        let part = d.join("game.nsz.part");
+        let nsp_bytes = g::pfs0(&[("prog.nca", vec![0; 64]), ("PROG.NCA", vec![1; 64])]);
+        let wrong_ext = d.join("fake.xci");
+        fs::write(&wrong_ext, &nsp_bytes).unwrap();
+        let err = compress_to_nsz_part(
+            &wrong_ext,
+            &part,
+            &g::keys(),
+            &Options::default(),
+            &mut |_, _| true,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)));
+        assert!(!part.exists());
+
+        let dup_nsp = d.join("dup.nsp");
+        fs::write(&dup_nsp, &nsp_bytes).unwrap();
+        let err = compress_to_nsz_part(
+            &dup_nsp,
+            &part,
+            &g::keys(),
+            &Options::default(),
+            &mut |_, _| true,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Bad(msg) if msg.contains("duplicate")));
+        assert!(!part.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn incompressible_nsp_is_rejected_and_cleans_part() {
         let d = tmpdir("incompressible");
         // Deterministic pseudo-random incompressible payload (xorshift64).
@@ -1037,12 +1380,16 @@ mod tests {
         fs::write(&nsp, g::pfs0(&[("prog.nca", prog)])).unwrap();
 
         let part = d.join("rand.nsz.part");
-        let err = compress_to_nsz_part(&nsp, &part, &g::keys(), &Options::default(), &mut |_, _| {
-            true
-        })
-        .unwrap_err();
+        let err =
+            compress_to_nsz_part(&nsp, &part, &g::keys(), &Options::default(), &mut |_, _| {
+                true
+            })
+            .unwrap_err();
         assert!(matches!(err, Error::TooLittleSavings { .. }), "{err}");
-        assert!(!part.exists(), ".part must be cleaned up when savings too small");
+        assert!(
+            !part.exists(),
+            ".part must be cleaned up when savings too small"
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1055,10 +1402,11 @@ mod tests {
         fs::write(&nsp, g::pfs0(&[("prog.nca", prog)])).unwrap();
 
         let part = d.join("c.nsz.part");
-        let err = compress_to_nsz_part(&nsp, &part, &g::keys(), &Options::default(), &mut |_, _| {
-            false
-        })
-        .unwrap_err();
+        let err =
+            compress_to_nsz_part(&nsp, &part, &g::keys(), &Options::default(), &mut |_, _| {
+                false
+            })
+            .unwrap_err();
         assert!(matches!(err, Error::Cancelled), "{err}");
         assert!(!part.exists(), ".part must be cleaned up on cancel");
         let _ = fs::remove_dir_all(&d);

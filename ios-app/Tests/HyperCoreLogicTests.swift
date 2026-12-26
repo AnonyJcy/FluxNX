@@ -4784,6 +4784,23 @@ private func testDeletedGameShadersAndRunNotice() {
     checkEqual(found.filter(\.isWork).count, 1, "one of them is a work folder")
     checkEqual(S.shaderFolders(in: root.appendingPathComponent("absent")).count, 0, "no shaders/ folder: nothing")
 
+    let pack = root.appendingPathComponent("classic_v1/\(tid)")
+    let staged = root.appendingPathComponent("classic_v1/\(tid).work")
+    check(S.isAbandonedWork(staged, in: root), "abandoned work remains eligible for clean-up")
+    try! Data().write(to: staged.appendingPathComponent("resume.json"))
+    check(!S.isAbandonedWork(staged, in: root), "paused work survives even if the title is missing from a scan")
+    try! Data().write(to: staged.appendingPathComponent("kept.split"))
+    check(S.isAbandonedWork(staged, in: root), "a finished build can release its work")
+    check(!S.isAbandonedWork(root.appendingPathComponent("\(tid).work"), in: root), "failed scans do not prove work abandoned")
+    for name in ["b-old.img", "b-old.img.digests", "b-new.img", "b-unknown.img"] {
+        try! Data().write(to: pack.appendingPathComponent(name))
+    }
+    let nested = root.appendingPathComponent("\(tid)/\(tid).work")
+    try! fm.createDirectory(at: nested, withIntermediateDirectories: true)
+    for item in [pack, pack.appendingPathComponent("b-old.img"), nested] {
+        check(!S.isAbandonedWork(item, in: root), "a pack, its chains and their sidecars never become abandoned work")
+    }
+
     check(S.dropsShaders(wasBuilt: true, gameFolderExists: false, otherFileOfGame: true), "a deleted build takes its shaders")
     check(!S.dropsShaders(wasBuilt: true, gameFolderExists: true, otherFileOfGame: false), "a game folder that could not be deleted keeps its shaders")
     check(S.dropsShaders(wasBuilt: false, gameFolderExists: false, otherFileOfGame: false), "the only file of a game never built takes them")
@@ -4811,20 +4828,13 @@ private func testDeletedGameShadersAndRunNotice() {
 }
 
 private func testStorageLeftoverSlots() {
-    func slot(_ name: String, age: TimeInterval = 86_400, complete: Bool = true, inLibrary: Bool = false, isActive: Bool = false,
-              folder: Bool = false) -> Bool {
-        StorageLeftoverLogic.isLeftoverSlot(name: name, age: age, complete: complete, inLibrary: inLibrary, isActive: isActive, gameFolderExists: folder)
+    func slot(_ name: String, age: TimeInterval = 86_400) -> Bool {
+        StorageLeftoverLogic.isLeftoverSlot(name: name, age: age)
     }
     let tid = "0100ABCD12340000"
-    check(slot(tid), "a whole slot whose game is gone from the library and from games/ is a leftover")
-    check(!slot(tid, folder: true), "a whole slot whose games/<id> is still on the disk is kept (a game the library may not list yet)")
-    check(!slot(tid, isActive: true), "the active game's whole slot is kept")
-    check(!slot(tid, inLibrary: true), "a listed game's whole slot is kept")
-    check(slot(tid, complete: false, folder: true), "an unfinished slot of a game the library does not list is a leftover")
-    check(!slot(tid, complete: false, isActive: true), "the active game's unfinished slot is kept")
-    check(!slot(tid, complete: false, inLibrary: true), "a listed game's unfinished slot is kept")
-    check(slot(".\(tid).tmp", complete: false), "a stale half-written slot is a leftover")
-    check(!slot(".\(tid).tmp", age: 60, complete: false), "a fresh half-written slot is kept")
+    check(!slot(tid), "a formal slot is never deleted merely because a scan missed the title")
+    check(slot(".\(tid).tmp"), "a stale half-written slot is a leftover")
+    check(!slot(".\(tid).tmp", age: 60), "a fresh half-written slot is kept")
     check(!slot(".DS_Store"), "a hidden file of slots/ that is not a half-written slot is kept")
     // the classification assumes the library has loaded: the measure waits for it
     let measure = hyperCoreSourceSlice("Settings/SettingsView.swift", from: "private func measureUsageNow() async {", to: "StorageOptimizer.report(")
@@ -4834,6 +4844,12 @@ private func testStorageLeftoverSlots() {
     check(call.contains("Saves.snapshots(for: tid, user: $0)") && call.contains("Saves.liveSave(tid, user: $0)"), "the storage measure reads accounts 1 to 8")
     let opt = hyperCoreSourceSlice("System/StorageOptimizer.swift", from: "static func report(", to: "/// Applies the plan")
     check(opt.contains("by: { Saves.owner(of: $0) }"), "the snapshot retention runs per account")
+    let optimizer = hyperCoreSource("HyperCore/System/StorageOptimizer.swift")
+    check(optimizer.components(separatedBy: "StorageLeftoverLogic.isAbandonedWork(").count == 3 && !optimizer.contains(".img\""),
+          "both planning and deletion check for work, not the relative age of shader images")
+    let storage = hyperCoreSource("HyperCore/System/Storage.swift")
+    check(storage.contains("appendingPathComponent(GpuArchivePrepLogic.metal4Folder,") && storage.contains("let slot = entrySize(slotDir)") &&
+          storage.contains("ConsoleStrings.buildSubtitleSlot) \\(byteText(slot))"), "build details use the engine archive path and the measured slot, not all non-archive bytes")
     let apply = hyperCoreSourceSlice("System/StorageOptimizer.swift", from: "static func optimize(", to: "RunJournal.app(")
     check(apply.contains("user: Saves.owner(of: $0)"), "the freed space is measured in each snapshot's own folder")
     // G-9.10.1: the launch maintenance (migration, « après la partie » copy, retention, blob GC) runs for every account

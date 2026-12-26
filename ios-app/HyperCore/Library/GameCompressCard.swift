@@ -1,22 +1,17 @@
 import SwiftUI
 
-/// On-device `.nsp` / `.xci` → 256 KiB-aligned block `.nsz` compression card for Game Detail › Mods & Files.
-/// Compresses off the main thread under `LongJob`, verifies and rebinds `DMSRC002` sidecars atomically,
-/// and never deletes the source file unless verification succeeds.
-struct GameCompressCard: View {
-    let item: ShelfItem
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var chain: ChainRunner
-    @ObservedObject private var prep = ShaderPrep.shared
-    @Environment(\.gameAccent) private var accent
-
-    @State private var confirmCompress = false
-    @State private var running = false
-    @State private var fraction: Double = 0
-    @State private var cancelBox: CancelFlag?
-    @State private var activeJob: LongJob?
-    @State private var statusText: String?
-    @State private var statusOk = true
+/// Owned by the app, not by the sheet: reopening a game rejoins the same job.
+@MainActor
+private final class GameCompression: ObservableObject {
+    static let shared = GameCompression()
+    @Published private(set) var path: String?
+    @Published private(set) var fraction: Double = 0
+    @Published private(set) var statusText: String?
+    @Published private(set) var statusOk = true
+    @Published private(set) var outputPath: String?
+    @Published private var cancelBox: CancelFlag?
+    var running: Bool { cancelBox != nil }
+    func cancel() { cancelBox?.cancel() }
 
     private final class CancelFlag: @unchecked Sendable {
         let ptr: UnsafeMutablePointer<Int32>
@@ -24,12 +19,74 @@ struct GameCompressCard: View {
             ptr = .allocate(capacity: 1)
             ptr.initialize(to: 0)
         }
-        func cancel() { ptr.pointee = 1 }
+        func cancel() { hc_atomic_store_i32(ptr, 1) }
         deinit {
             ptr.deinitialize(count: 1)
             ptr.deallocate()
         }
     }
+
+    func start(path: String, library: LibraryStore, chain: ChainRunner, shelf: Shelf) {
+        let prep = ShaderPrep.shared
+        guard !running, library.keysPresent, prep.beginStorageMaintenance(chain: chain, shelf: shelf) else {
+            shelf.notice = ConsoleStrings.nszCompressBusy
+            return
+        }
+        let flag = CancelFlag()
+        let job = LongJob("nsz-compress")
+        self.path = path
+        outputPath = nil
+        cancelBox = flag
+        fraction = 0
+        statusText = nil
+        Task { @MainActor in
+            defer {
+                self.cancelBox = nil
+                job.end()
+                prep.endStorageMaintenance()
+            }
+            let result = await Task.detached(priority: .userInitiated) { [self] in
+                Engine.compressGame(path: path, cancel: flag.ptr) { progress in
+                    Task { @MainActor in
+                        guard self.cancelBox === flag else { return }
+                        self.fraction = max(self.fraction, progress)
+                    }
+                }
+            }.value
+            self.statusOk = false
+            switch result {
+            case .success(let outcome) where outcome.skipped:
+                self.statusText = outcome.reason == "nothing_compressible"
+                    ? ConsoleStrings.nszCompressNothing : ConsoleStrings.nszCompressSkipped
+            case .success(let outcome):
+                self.outputPath = outcome.newPath
+                if let reason = outcome.retained {
+                    self.statusText = ConsoleStrings.nszOriginalKept(card: reason == "xci", size: byteText(outcome.compressedBytes))
+                } else {
+                    self.statusOk = true
+                    self.statusText = ConsoleStrings.nszCompressDone(saved: byteText(outcome.freedBytes),
+                        before: byteText(outcome.originalBytes), after: byteText(outcome.compressedBytes), rebound: outcome.rebound)
+                }
+                library.refresh()
+            case .failure(.cancelled):
+                self.statusText = ConsoleStrings.nszCompressCancelled
+            case .failure(.failed(let message)):
+                self.statusText = message
+                library.refresh()
+            }
+        }
+    }
+}
+
+struct GameCompressCard: View {
+    let item: ShelfItem
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var chain: ChainRunner
+    @EnvironmentObject private var shelf: Shelf
+    @ObservedObject private var prep = ShaderPrep.shared
+    @ObservedObject private var compression = GameCompression.shared
+    @Environment(\.gameAccent) private var accent
+    @State private var confirmCompress = false
 
     private var sourcePath: String? {
         guard let imp = item.importEntry else { return nil }
@@ -39,7 +96,7 @@ struct GameCompressCard: View {
     }
 
     private var busy: Bool {
-        chain.running || RunJournal.running || prep.current != nil || prep.busyElsewhere || prep.clearing
+        chain.running || chain.pausedContainer != nil || RunJournal.running || prep.current != nil || prep.busyElsewhere || prep.clearing || shelf.storageInUse
     }
 
     var body: some View {
@@ -64,7 +121,8 @@ struct GameCompressCard: View {
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if running {
+                if compression.running && compression.path == path {
+                    let fraction = compression.fraction
                     VStack(alignment: .leading, spacing: 8) {
                         ProgressView(value: fraction)
                             .progressViewStyle(.linear)
@@ -76,14 +134,14 @@ struct GameCompressCard: View {
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             Button(ConsoleStrings.nszCompressCancel) {
-                                cancelBox?.cancel()
+                                compression.cancel()
                             }
                             .font(Theme.body(12, .semibold))
                             .foregroundStyle(Theme.warn)
                             .buttonStyle(.plain)
                         }
                     }
-                } else {
+                } else if compression.path != path || compression.outputPath == nil {
                     if !library.keysPresent {
                         Text(verbatim: ConsoleStrings.nszCompressNeedKeys)
                             .font(Theme.body(12))
@@ -108,10 +166,10 @@ struct GameCompressCard: View {
                     }
                 }
 
-                if let statusText {
+                if compression.path == path, let statusText = compression.statusText {
                     Text(verbatim: statusText)
                         .font(Theme.body(12, .medium))
-                        .foregroundStyle(statusOk ? Theme.ok : Theme.warn)
+                        .foregroundStyle(compression.statusOk ? Theme.ok : Theme.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -122,58 +180,14 @@ struct GameCompressCard: View {
                     .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
             )
             .alert(ConsoleStrings.nszCompressConfirm, isPresented: $confirmCompress) {
-                Button(ConsoleStrings.nszCompressButton) { startCompression(path: path) }
+                Button(ConsoleStrings.nszCompressButton) { compression.start(path: path, library: library, chain: chain, shelf: shelf) }
                 Button(ConsoleStrings.nszCompressCancel, role: .cancel) {}
             } message: {
-                Text(verbatim: ConsoleStrings.nszCompressConfirmMsg)
+                Text(verbatim: ext == "XCI" ? ConsoleStrings.nszCardConfirm : ConsoleStrings.nszCompressConfirmMsg)
             }
-        }
-    }
-
-    private func startCompression(path: String) {
-        guard !running, library.keysPresent, !busy else { return }
-        let flag = CancelFlag()
-        activeJob = LongJob("nsz-compress")
-        cancelBox = flag
-        running = true
-        fraction = 0
-        statusText = nil
-
-        Task.detached(priority: .userInitiated) {
-            let result = Engine.compressGame(path: path, cancel: flag.ptr) { f in
-                Task { @MainActor in fraction = f }
-            }
-            await MainActor.run {
-                activeJob?.end()
-                activeJob = nil
-                running = false
-                cancelBox = nil
-                switch result {
-                case .success(let outcome):
-                    if outcome.skipped {
-                        statusOk = false
-                        statusText = outcome.reason == "nothing_compressible"
-                            ? ConsoleStrings.nszCompressNothing
-                            : ConsoleStrings.nszCompressSkipped
-                    } else {
-                        let saved = max(0, outcome.originalBytes - outcome.compressedBytes)
-                        statusOk = true
-                        statusText = ConsoleStrings.nszCompressDone(
-                            saved: byteText(saved),
-                            before: byteText(outcome.originalBytes),
-                            after: byteText(outcome.compressedBytes),
-                            rebound: outcome.rebound
-                        )
-                        library.refresh()
-                    }
-                case .failure(.cancelled):
-                    statusOk = false
-                    statusText = ConsoleStrings.nszCompressCancelled
-                case .failure(.failed(let msg)):
-                    statusOk = false
-                    statusText = msg
-                }
-            }
+        } else if let output = compression.outputPath, item.importEntry?.id == output, let text = compression.statusText {
+            Text(verbatim: text).font(Theme.body(12, .medium))
+                .foregroundStyle(compression.statusOk ? Theme.ok : Theme.warn)
         }
     }
 }

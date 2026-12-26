@@ -68,13 +68,22 @@ enum StorageLeftoverLogic {
         keptSplit || (!hasResume && !isExtractionOwner && !killedBuildNoted)
     }
 
-    /// An entry of `slots/`, measured once the library has loaded.  A half-written slot is one once stale.  A slot of a game the library
-    /// lists, or the active game's, never is.  An unfinished one (no `COMPLETE`) of a game the library does not list is; a whole one only
-    /// when its game folder (`games/<id>`) is gone from the disk too: the library may not list a game mid-import, a deleted game's folder
-    /// is gone (`BuildSlots.remove` takes its slot, but a slot kept before that rule, or a folder deleted from Fichiers, stays).
-    static func isLeftoverSlot(name: String, age: TimeInterval, complete: Bool, inLibrary: Bool, isActive: Bool, gameFolderExists: Bool) -> Bool {
-        if name.hasPrefix(".") { return name.hasSuffix(".tmp") && age > slotTmpMinAge }
-        if inLibrary || isActive { return false }
-        return !complete || !gameFolderExists
+    /// Only work at the two supported levels, never inside a pack. A failed listing cannot rule out a paused build.
+    static func isAbandonedWork(_ folder: URL, in shadersRoot: URL) -> Bool {
+        let root = shadersRoot.resolvingSymlinksInPath().standardizedFileURL
+        let work = folder.resolvingSymlinksInPath().standardizedFileURL
+        let parent = work.deletingLastPathComponent()
+        guard shaderOwner(work.lastPathComponent)?.isWork == true,
+              parent.path == root.path || (parent.deletingLastPathComponent().path == root.path && shaderOwner(parent.lastPathComponent) == nil),
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: work.path) else { return false }
+        return workIsDeletable(keptSplit: entries.contains("kept.split"), hasResume: entries.contains("resume.json"),
+                               isExtractionOwner: false, killedBuildNoted: false)
+    }
+
+    /// A title missing from a library scan is not proof that its slot is obsolete. Only `BuildSlots` staging is disposable.
+    static func isLeftoverSlot(name: String, age: @autoclosure () -> TimeInterval) -> Bool {
+        guard name.hasPrefix("."), name.hasSuffix(".tmp") else { return false }
+        let tid = name.dropFirst().dropLast(".tmp".count)
+        return tid.count == 16 && tid.allSatisfy(\.isHexDigit) && age() > slotTmpMinAge
     }
 }

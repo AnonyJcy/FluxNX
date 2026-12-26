@@ -799,6 +799,16 @@ impl PackCas {
             return Ok((0, st.end_offset));
         }
         // Re-sort kept records by original offset ascending for sequential I/O.
+        self.rewrite_kept(st, keep_list, dropped)
+    }
+
+    fn rewrite_kept(
+        &self,
+        st: &mut Inner,
+        mut keep_list: Vec<(String, IndexEntry)>,
+        mut dropped: usize,
+    ) -> io::Result<(usize, u64)> {
+        // Re-sort kept records by original offset ascending for sequential I/O.
         keep_list.sort_by_key(|(_, e)| e.offset);
 
         let tmp_pack = self.pack_path.with_extension("pack.tmp");
@@ -816,11 +826,8 @@ impl PackCas {
             let mut buf = Vec::new();
             for (digest, entry) in keep_list {
                 buf.resize(entry.total_len as usize, 0);
-                if st.file.read_exact_at(&mut buf, entry.offset).is_err() {
-                    // a record that cannot be read is dropped, not carried over
-                    dropped += 1;
-                    continue;
-                }
+                let _ = &mut dropped;
+                st.file.read_exact_at(&mut buf, entry.offset)?;
                 dst.write_all(&buf)?;
                 self.pack_written
                     .fetch_add(buf.len() as u64, Ordering::Relaxed);
@@ -875,6 +882,138 @@ impl Drop for PackCas {
     fn drop(&mut self) {
         let _ = self.flush();
     }
+}
+
+/// Manual trim, while no build holds a store. Use the same index reader and atomic
+/// pack writer as the build. A hit appends an index record, NOT a pack record.
+/// Merge all chains and loose entries into one recency order, including index costs.
+pub fn trim_translation_cache(root: &Path, limit: u64) -> io::Result<()> {
+    enum Item {
+        Loose(PathBuf),
+        Packed(usize, String, IndexEntry),
+    }
+    let mut dirs = vec![root.to_owned()];
+    let mut packs = Vec::new();
+    let mut items = Vec::new();
+    let mut reserved = 0u64;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(io::Error::other("unexpected link in shader cache"));
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let meta = entry.metadata()?;
+            if let Some(chain) = name
+                .strip_prefix("cas-")
+                .and_then(|s| s.strip_suffix(".pack"))
+            {
+                if dir != root || chain.is_empty() || entry.file_name().to_str().is_none() {
+                    return Err(io::Error::other("unexpected shader pack path"));
+                }
+                let idx = path.with_extension("idx");
+                if !idx.symlink_metadata()?.is_file()
+                    || path.with_extension("pack.tmp").symlink_metadata().is_ok()
+                {
+                    return Err(io::Error::other(
+                        "shader pack index or temporary file is unsafe",
+                    ));
+                }
+                // Maintenance must not guess the recency of a missing/torn index,
+                // nor invoke the normal writer's torn-tail recovery on an unknown format.
+                let len = meta.len();
+                let index = load_index(&idx, len)
+                    .filter(|l| {
+                        !l.torn
+                            && l.entries
+                                .values()
+                                .map(|e| e.offset + e.total_len)
+                                .max()
+                                .unwrap_or(0)
+                                == len
+                    })
+                    .ok_or_else(|| io::Error::other("incomplete shader pack index"))?;
+                let file = File::open(&path)?;
+                for (digest, e) in index.entries {
+                    if !parse_record_at(&file, e.offset, len, 0)
+                        .is_some_and(|(d, r)| d == digest && r.total_len == e.total_len)
+                    {
+                        return Err(io::Error::other("shader pack and index disagree"));
+                    }
+                    let cost = e.total_len + 26 + digest.len() as u64;
+                    items.push((
+                        e.last_touch,
+                        e.offset,
+                        cost,
+                        Item::Packed(packs.len(), digest, e),
+                    ));
+                }
+                reserved += IDX_MAGIC.len() as u64;
+                packs.push(chain.to_owned());
+            } else if name.starts_with("cas-")
+                && name.ends_with(".idx")
+                && path.with_extension("pack").is_file()
+            {
+                // Counted above as the compact index, not the append log.
+            } else if name.contains(".tmp-")
+                || name.ends_with(".applied-deltas.txt")
+                || name.ends_with(".pack.tmp")
+                || name.ends_with(".idx")
+                || name.ends_with(".pack")
+            {
+                reserved = reserved.saturating_add(meta.len());
+            } else {
+                let touch = meta
+                    .modified()?
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                items.push((touch, 0, meta.len(), Item::Loose(path)));
+            }
+        }
+    }
+    let mut left = limit
+        .checked_sub(reserved)
+        .ok_or_else(|| io::Error::other("cache metadata exceeds budget"))?;
+    items.sort_by_key(|i| std::cmp::Reverse((i.0, i.1)));
+    let mut kept = vec![Vec::new(); packs.len()];
+    let mut remove = Vec::new();
+    for (_, _, cost, item) in items {
+        if cost <= left {
+            left -= cost;
+            if let Item::Packed(i, digest, entry) = item {
+                kept[i].push((digest, entry));
+            }
+        } else if let Item::Loose(path) = item {
+            remove.push(path);
+        }
+    }
+    for (chain, keep) in packs.into_iter().zip(kept) {
+        let cas = PackCas::open(root, &chain)?;
+        let mut st = cas.inner.lock().unwrap();
+        let dropped = st
+            .entries
+            .len()
+            .checked_sub(keep.len())
+            .ok_or_else(|| io::Error::other("cache changed"))?;
+        if dropped > 0 || st.end_offset != keep.iter().map(|(_, e)| e.total_len).sum::<u64>() {
+            cas.rewrite_kept(&mut st, keep, dropped)?;
+        } else if st.idx_records != st.entries.len() {
+            st.idx = None;
+            cas.flush_locked(&mut st)?;
+        }
+    }
+    for path in remove {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn now_secs() -> u64 {
@@ -1503,6 +1642,52 @@ mod tests {
         assert!(!cas.was_rebuilt());
         assert_eq!(cas.len(), 2000);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_trim_rejects_torn_index_before_removing_anything() {
+        let dir = tmpdir("trim-torn");
+        let cas = PackCas::open(&dir, "c").unwrap();
+        cas.put("hot", &meta(), &[("f".into(), vec![1; 4000])])
+            .unwrap();
+        drop(cas);
+        let pack = dir.join("cas-c.pack");
+        let original = fs::read(&pack).unwrap();
+        fs::write(dir.join("cas-c.idx"), b"DMSBIDX2broken").unwrap();
+        fs::write(dir.join("loose"), b"still here").unwrap();
+        assert!(trim_translation_cache(&dir, 16).is_err());
+        assert_eq!(fs::read(pack).unwrap(), original);
+        assert!(dir.join("loose").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn manual_trim_uses_touches_across_chains_and_reopens_the_index() {
+        let dir = tmpdir("manual-lru");
+        for (chain, when) in [("a", 100), ("b", 200)] {
+            let cas = PackCas::open(&dir, chain).unwrap();
+            cas.clock.store(when, Ordering::Relaxed);
+            for key in ["old", "new"] {
+                cas.put(key, &meta(), &[("f".into(), vec![1; 4000])])
+                    .unwrap();
+            }
+            if chain == "a" {
+                cas.clock.store(900, Ordering::Relaxed);
+                cas.get("old").unwrap().unwrap();
+            }
+        }
+        let one = fs::metadata(dir.join("cas-a.pack")).unwrap().len() / 2;
+        let sync = dir.join("cas-a.applied-deltas.txt");
+        fs::write(&sync, b"delta").unwrap();
+        trim_translation_cache(&dir, one + 29 + 16 + 5).unwrap();
+        assert_eq!(fs::read(sync).unwrap(), b"delta");
+        let cas = PackCas::open(&dir, "a").unwrap();
+        assert_eq!(cas.len(), 1);
+        assert_eq!(cas.last_touch("old"), Some(900));
+        assert!(cas.get("old").unwrap().is_some());
+        assert_eq!(PackCas::open(&dir, "b").unwrap().len(), 0);
+        drop(cas);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -488,6 +488,9 @@ final class IPAExport: ObservableObject {
 
     func loadPlan(game: GameEntry, signing: ExportSettings.Signing) async {
         plan = nil
+        guard !ShaderPrep.shared.storageMaintenance else { planError = ConsoleStrings.storageWorking; return }
+        Self.activeExports += 1
+        defer { Self.activeExports -= 1 }
         planError = nil
         let needs = await Task.detached(priority: .userInitiated) { BuildSlots.needsActivation(game.id) }.value
         if needs {
@@ -523,6 +526,7 @@ final class IPAExport: ObservableObject {
     /// written (`NASLink.url`), removed whatever the outcome.
     func start(game: GameEntry, signing: ExportSettings.Signing, embed: Bool, withoutShaders: Bool = false, withoutRomfs: Bool = false, withSystem: Bool = false, entitlements: ExportEntitlements = ExportEntitlements(), nasLink: NASLink? = nil) {
         guard !running, !preparing else { return }
+        guard !ShaderPrep.shared.storageMaintenance else { failure = ConsoleStrings.storageWorking; return }
         running = true
         failure = nil
         result = nil

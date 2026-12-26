@@ -1126,7 +1126,8 @@ struct SettingsHome: View {
         gentleBg = settings.bool("build_gentle_bg", default: false)
         keepCache = settings.bool("shader_cache_keep", default: false)
         let savedCap = settings.string("shader_cache_gib")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        cacheLimitGiB = ["0.5", "1", "2", "4"].contains(savedCap) ? savedCap : "4"
+        let defaultCap = keepCache || (settings.string("fast_boot_shaders") ?? AppSettings.fastBootDefault) != "off" ? "4" : "2"
+        cacheLimitGiB = Self.cacheLimitChoices.contains(where: { $0.raw == savedCap }) ? savedCap : defaultCap
         adaptiveThermal = settings.bool("adaptive_thermal", default: false)
         fastBootMode = settings.string("fast_boot_shaders") ?? AppSettings.fastBootDefault
         minify = settings.bool("shader_minify", default: false)
@@ -1246,20 +1247,26 @@ struct SettingsHome: View {
 
     private func pruneShaderCacheToLimit() {
         guard !busy, !pruningCache else { return }
+        guard prep.beginStorageMaintenance(chain: chain, shelf: shelf) else { note = ConsoleStrings.nszCompressBusy; return }
         let limit = Self.cacheLimitBytes(for: cacheLimitGiB)
         pruningCache = true
-        Task.detached(priority: .userInitiated) {
-            let result = Engine.pruneShaderCache(maxBytes: limit)
-            await MainActor.run {
+        let coordinator = prep
+        Task { @MainActor in
+            defer {
+                coordinator.endStorageMaintenance()
                 pruningCache = false
-                switch result {
-                case .success(let outcome):
-                    note = ConsoleStrings.shaderCachePruned(freed: byteText(outcome.freedBytes))
-                    refreshStorage()
-                case .failure(.failed(let err)):
-                    note = err
-                }
             }
+            // A detached NAS delta upload can outlive the build that started it.
+            await ShaderDeltaSyncLogic.CasAccess.shared.acquire()
+            let result = await Task.detached(priority: .userInitiated) { Engine.pruneShaderCache(maxBytes: limit) }.value
+            await ShaderDeltaSyncLogic.CasAccess.shared.release()
+            switch result {
+            case .success(let outcome):
+                note = ConsoleStrings.shaderCachePruned(freed: byteText(outcome.freedBytes))
+            case .failure(.failed(let err)):
+                note = err
+            }
+            refreshStorage()
         }
     }
 

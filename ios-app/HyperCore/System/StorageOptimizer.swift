@@ -84,15 +84,16 @@ enum StorageOptimizer {
         return total
     }
 
-    /// The newest modification of `url` and, for a folder, of everything in it (a copy writes into a file, not into its folder).
+    /// The newest modification of `url` and, for a folder, of everything in it. Unreadable timestamps fail closed (now).
     nonisolated private static func newestModification(_ url: URL) -> Date {
         let key = URLResourceKey.contentModificationDateKey
-        var newest = (try? url.resourceValues(forKeys: [key]))?.contentModificationDate ?? .distantPast
+        guard var newest = (try? url.resourceValues(forKeys: [key]))?.contentModificationDate else { return Date() }
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &dir), dir.boolValue else { return newest }
         let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [key], options: [], errorHandler: nil)
         while let f = e?.nextObject() as? URL {
-            if let d = (try? f.resourceValues(forKeys: [key]))?.contentModificationDate, d > newest { newest = d }
+            guard let d = (try? f.resourceValues(forKeys: [key]))?.contentModificationDate else { return Date() }
+            if d > newest { newest = d }
         }
         return newest
     }
@@ -119,14 +120,6 @@ enum StorageOptimizer {
         add(ResumeBuild.shared.note?.game)
         if let id = chain.lastRunGameID, chain.running { keep.insert(id) }
         return keep
-    }
-
-    /// A work folder a paused build goes on from: its `resume.json`, and no `kept.split` (what a finished build leaves), as `shaders.rs other_paused_work_exists`.
-    /// Several games can be paused at once; `buildsToKeep` only knows the last one.
-    nonisolated static func isPausedWork(_ folder: URL) -> Bool {
-        let fm = FileManager.default
-        return fm.fileExists(atPath: folder.appendingPathComponent("resume.json").path)
-            && !fm.fileExists(atPath: folder.appendingPathComponent("kept.split").path)
     }
 
     /// Everything the Réglages card shows.  `games` and `imports` come from the library; `keepWorkFor` are the titles whose build can still be resumed (their work folder is kept);
@@ -172,19 +165,11 @@ enum StorageOptimizer {
             }
             var plan = Plan()
             // 1. work folders nobody can resume
-            var workFolders: [URL] = []
-            for dir in [shaders] + caches {
-                for u in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where u.lastPathComponent.hasSuffix(".work") {
-                    workFolders.append(u)
-                }
-            }
             let inLibrary = Set(games.map { $0.id.uppercased() })
             plan.knownGameIDs = inLibrary
-            for w in workFolders {
-                let tid = String(w.lastPathComponent.dropLast(".work".count)).uppercased()
-                if keepWorkFor.contains(tid) || tid == owner { continue }   // a build that can be resumed, or the current build's
-                if inLibrary.contains(tid), isPausedWork(w) { continue }
-                plan.folders.append(w)
+            for w in StorageLeftoverLogic.shaderFolders(in: shaders) where w.isWork {
+                if keepWorkFor.contains(w.tid) || w.tid == owner { continue }   // a build that can be resumed, or the current build's
+                if StorageLeftoverLogic.isAbandonedWork(w.url, in: shaders) { plan.folders.append(w.url) }
             }
             // 2. what an interrupted copy, import, swap or re-assembly left behind (`StorageLeftoverLogic.isLeftover`)
             var leftovers: [URL] = []
@@ -224,53 +209,10 @@ enum StorageOptimizer {
                     }
                 }
             }
-            // 2b. a half-written slot, an unfinished one (no `COMPLETE`) of a game that is gone, and a whole one whose `games/<id>` is gone from
-            // the disk too (`StorageLeftoverLogic.isLeftoverSlot`).  Measured only once the library has loaded (`SettingsView.measureUsageNow`).
-            let known = Set(games.map { $0.id.uppercased() })
-            // `games/<id>` is there, in any case (as `BuildSlots.gameFolderExists`)
-            let gameFolders = Set(((try? fm.contentsOfDirectory(atPath: gamesDir.path)) ?? []).map { $0.uppercased() })
-            let importTIDs = Set(imports.compactMap { e in
-                (e.titleId ?? FolderScan.titleId(in: URL(fileURLWithPath: e.id).lastPathComponent))?.uppercased()
-            })
-            // 2c. stale older shader chain images (`b-<old-chain>.img` + `.digests` when >= 2 chain images sit in the same
-            // pack folder) and orphan shader pack folders for uninstalled games no longer in the library, games/, or imports/.
-            for parent in [shaders] + caches {
-                for u in (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] {
-                    let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    let name = u.lastPathComponent
-                    guard isDir, name.count == 16, name.allSatisfy(\.isHexDigit) else { continue }
-                    let tid = name.uppercased()
-                    if keepWorkFor.contains(tid) || tid == owner { continue }
-                    if !known.contains(tid) && !gameFolders.contains(tid) && !importTIDs.contains(tid) {
-                        leftovers.append(u)
-                        continue
-                    }
-                    let entries = (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                    let imgs = entries
-                        .filter { $0.lastPathComponent.hasPrefix("b-") && $0.lastPathComponent.hasSuffix(".img") }
-                        .sorted { a, b in
-                            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                            return da > db
-                        }
-                    if imgs.count >= 2 {
-                        for staleImg in imgs.dropFirst() {
-                            leftovers.append(staleImg)
-                            let digests = URL(fileURLWithPath: staleImg.path + ".digests")
-                            if fm.fileExists(atPath: digests.path) {
-                                leftovers.append(digests)
-                            }
-                        }
-                    }
-                }
-            }
+            // 2b. stale half-written slot staging (`slots/.<TID>.tmp`) only.
+            // Formal shader packs/chain libraries and slots are never deleted by mtime or scan absence.
             for u in (try? fm.contentsOfDirectory(at: BuildSlots.rootDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [])) ?? [] {
-                let n = u.lastPathComponent
-                let modified = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                if StorageLeftoverLogic.isLeftoverSlot(name: n, age: Date().timeIntervalSince(modified),
-                                                       complete: fm.fileExists(atPath: u.appendingPathComponent("COMPLETE").path),
-                                                       inLibrary: known.contains(n.uppercased()), isActive: n.uppercased() == owner,
-                                                       gameFolderExists: gameFolders.contains(n.uppercased())) {
+                if StorageLeftoverLogic.isLeftoverSlot(name: u.lastPathComponent, age: Date().timeIntervalSince(newestModification(u))) {
                     leftovers.append(u)
                 }
             }
@@ -298,6 +240,7 @@ enum StorageOptimizer {
 
     /// Applies the plan; returns what was freed.
     static func optimize(_ plan: Plan) async -> Int64 {
+        guard !ShaderPrep.shared.storageMaintenance else { return 0 }
         let prep = ShaderPrep.shared
         prep.setClearing(true)
         defer { prep.setClearing(false) }
@@ -385,46 +328,15 @@ enum StorageOptimizer {
 
         if p.hasPrefix(shadersPrefix), name.hasSuffix(".work") {
             let tid = String(name.dropLast(".work".count)).uppercased()
-            // C2-C-1.13: a paused `.work` folder only stays protected while its game is still known in the library.
             if protectedWorkIDs.contains(tid) || tid == extractionTitle(in: docs) { return false }
-            if knownGameIDs.contains(tid), isPausedWork(f) { return false }
-            return true
+            return StorageLeftoverLogic.isAbandonedWork(resolved, in: shadersDir)
         }
-        if p.hasPrefix(shadersPrefix), name.count == 16, name.allSatisfy(\.isHexDigit) {
-            let tid = name.uppercased()
-            if protectedWorkIDs.contains(tid) || tid == extractionTitle(in: docs) || knownGameIDs.contains(tid) { return false }
-            let gameFolder = gamesDir.appendingPathComponent(tid, isDirectory: true)
-            if fm.fileExists(atPath: gameFolder.path) { return false }
-            return true
-        }
-        if p.hasPrefix(shadersPrefix), name.hasPrefix("b-"),
-           (name.hasSuffix(".img") || name.hasSuffix(".img.digests")) {
-            let packDir = resolved.deletingLastPathComponent()
-            let tid = packDir.lastPathComponent.uppercased()
-            if protectedWorkIDs.contains(tid) || tid == extractionTitle(in: docs) { return false }
-            let targetImgName = name.hasSuffix(".digests") ? String(name.dropLast(".digests".count)) : name
-            let imgs = ((try? fm.contentsOfDirectory(at: packDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-                .filter { $0.lastPathComponent.hasPrefix("b-") && $0.lastPathComponent.hasSuffix(".img") }
-                .sorted { a, b in
-                    let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                    let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                    return da > db
-                }
-            // Never delete the newest (active) shader library image.
-            guard imgs.count >= 2, imgs.first?.lastPathComponent != targetImgName else { return false }
-            return true
+        if p.hasPrefix(shadersPrefix) {
+            return false
         }
 
         if parent == slotsPath {
-            if name.hasPrefix(".") {
-                return name.hasSuffix(".tmp") && Date().timeIntervalSince(newestModification(f)) > StorageLeftoverLogic.slotTmpMinAge
-            }
-            let tid = name.uppercased()
-            if tid == extractionTitle(in: docs) { return false }
-            let complete = fm.fileExists(atPath: f.appendingPathComponent("COMPLETE").path)
-            let gameFolders = Set(((try? fm.contentsOfDirectory(atPath: gamesDir.path)) ?? []).map { $0.uppercased() })
-            if complete && gameFolders.contains(tid) { return false }
-            return true
+            return StorageLeftoverLogic.isLeftoverSlot(name: name, age: Date().timeIntervalSince(newestModification(f)))
         }
 
         if name.lowercased().hasSuffix(".part") {

@@ -113,8 +113,13 @@ enum Storage {
     /// Total build bytes for a single title (`games/<ID>` minus all saves/sidecars + `slots/<ID>`).
     /// Single source of truth shared by `GameSheet`, `Storage.detailedBreakdown()`, and `SettingsHome` (C2-C-2.17 / C2-C-3.33).
     nonisolated static func buildBytes(titleID: String, docs: URL = Engine.documents) -> Int64 {
+        buildSizes(titleID: titleID, docs: docs).total
+    }
+
+    /// Keep the measured slot separate: the game's own folder holds more than GPU archives.
+    nonisolated private static func buildSizes(titleID: String, docs: URL) -> (total: Int64, slot: Int64) {
         let tid = titleID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard tid.count == 16 else { return 0 }
+        guard tid.count == 16 else { return (0, 0) }
         let fm = FileManager.default
         let gamesDir = docs.appendingPathComponent("games", isDirectory: true)
         let dir = gamesDir.appendingPathComponent(tid, isDirectory: true)
@@ -137,10 +142,8 @@ enum Storage {
             total = max(0, total)
         }
         let slotDir = docs.appendingPathComponent("slots", isDirectory: true).appendingPathComponent(tid, isDirectory: true)
-        if fm.fileExists(atPath: slotDir.path) {
-            total += entrySize(slotDir)
-        }
-        return total
+        let slot = entrySize(slotDir)
+        return (total + slot, slot)
     }
 
     /// Bytes of `Documents/extract/` that are NOT shared via APFS clone with the active game's `slots/<owner>/extract`.
@@ -158,7 +161,7 @@ enum Storage {
         return max(0, extractSize - shared)
     }
 
-    /// Bytes of compiled GPU pipeline archives (`.mtlarchive` + `metal4_archive/*.mtl4a`) in `games/<ID>/`.
+    /// Disk usage of GPU pipeline archives and their sidecars (`.mtlarchive` + `pso_archive/`) in `games/<ID>/`.
     nonisolated static func gpuArchiveBytes(titleID: String, docs: URL = Engine.documents) -> Int64 {
         let dir = docs.appendingPathComponent("games", isDirectory: true).appendingPathComponent(titleID.uppercased(), isDirectory: true)
         let fm = FileManager.default
@@ -171,21 +174,16 @@ enum Storage {
                 total += Int64(v?.totalFileAllocatedSize ?? v?.fileSize ?? 0)
             }
         }
-        let metal4 = dir.appendingPathComponent("metal4_archive", isDirectory: true)
-        if fm.fileExists(atPath: metal4.path) {
-            total += entrySize(metal4)
-        }
-        return total
+        let metal4 = dir.appendingPathComponent(GpuArchivePrepLogic.metal4Folder, isDirectory: true)
+        return total + entrySize(metal4)
     }
 
-    nonisolated private static func buildEntrySubtitle(titleID: String, total: Int64, docs: URL) -> String {
+    nonisolated private static func buildEntrySubtitle(titleID: String, slot: Int64, docs: URL) -> String {
         let archive = gpuArchiveBytes(titleID: titleID, docs: docs)
-        guard archive > 0 else { return titleID }
-        let rest = max(0, total - archive)
-        if rest > 0 {
-            return "\(titleID) · \(ConsoleStrings.buildSubtitleArchive) \(byteText(archive)) · \(ConsoleStrings.buildSubtitleSlot) \(byteText(rest))"
-        }
-        return "\(titleID) · \(ConsoleStrings.buildSubtitleArchive) \(byteText(archive))"
+        var parts = [titleID]
+        if archive > 0 { parts.append("\(ConsoleStrings.buildSubtitleArchive) \(byteText(archive))") }
+        if slot > 0 { parts.append("\(ConsoleStrings.buildSubtitleSlot) \(byteText(slot))") }
+        return parts.joined(separator: " · ")
     }
 
     /// Bytes of `Documents/DmGameProbe.framework` that are NOT shared via APFS clone with the active game's `slots/<owner>/DmGameProbe.framework`.
@@ -301,12 +299,13 @@ enum Storage {
             let tid = dir.lastPathComponent.uppercased()
             guard tid.count == 16, !LibraryStore.isDumpImport(dir, gamesDir: gamesDir) else { continue }
             seenBuildTIDs.insert(tid)
-            let total = buildBytes(titleID: tid, docs: docs)
+            let sizes = buildSizes(titleID: tid, docs: docs)
+            let total = sizes.total
             if total > 0 {
                 buildEntries.append(GameBreakdownEntry(
                     id: "build:" + tid,
                     title: gameName(for: tid, docs: docs),
-                    subtitle: buildEntrySubtitle(titleID: tid, total: total, docs: docs),
+                    subtitle: buildEntrySubtitle(titleID: tid, slot: sizes.slot, docs: docs),
                     bytes: total,
                     deletablePath: nil
                 ))
@@ -317,12 +316,13 @@ enum Storage {
             let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             let tid = dir.lastPathComponent.uppercased()
             guard isDir, tid.count == 16, seenBuildTIDs.insert(tid).inserted else { continue }
-            let total = buildBytes(titleID: tid, docs: docs)
+            let sizes = buildSizes(titleID: tid, docs: docs)
+            let total = sizes.total
             if total > 0 {
                 buildEntries.append(GameBreakdownEntry(
                     id: "build:" + tid,
                     title: gameName(for: tid, docs: docs),
-                    subtitle: buildEntrySubtitle(titleID: tid, total: total, docs: docs),
+                    subtitle: buildEntrySubtitle(titleID: tid, slot: sizes.slot, docs: docs),
                     bytes: total,
                     deletablePath: nil
                 ))
@@ -530,6 +530,7 @@ enum Storage {
 
     /// Moves `url` to its trash now (`moveToTrash`), then deletes the trash off the main thread; when the rename fails, `url` itself is deleted there.
     private static func trashAndRemove(_ url: URL, bytes: Int64) async -> FreeOutcome {
+        guard !ShaderPrep.shared.storageMaintenance else { return FreeOutcome(freed: 0, error: ConsoleStrings.storageWorking) }
         let target = moveToTrash(url) ?? url
         return await removeOffMain {
             if let error = remove(target) { return FreeOutcome(freed: 0, error: error) }

@@ -51,8 +51,9 @@ use hc_vfs::direct::{self, Config, DirectRomFs, Identity, Spec};
 use hc_vfs::extract::{self as hx, LogicalRomFs, LogicalSource, Opened, Options};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::fs::File;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -1218,49 +1219,74 @@ impl Mount {
     }
 }
 
-/// Collects every `.img.src` DirectArchive sidecar under `docs_root` (`extract/`, `slots/*/extract/`,
-/// `games/*/aoc/`, including multi-program `romfs_programs/`).
-fn collect_sidecar_paths(docs_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    fn push_if_file(out: &mut Vec<PathBuf>, p: PathBuf) {
-        if p.is_file() {
-            out.push(p);
-        }
+/// Only an absent optional directory is empty. Never descend through a symlink or
+/// mistake an unreadable slot for a slot that no longer needs the old container.
+fn visit_sidecar_dir(dir: &Path, mut visit: impl FnMut(fs::DirEntry) -> Result<()>) -> Result<()> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => bail!("{}: {e}", dir.display()),
+        Ok(m) if !m.is_dir() => bail!("{}: expected a real directory", dir.display()),
+        Ok(_) => {}
     }
-    fn push_dir_srcs(out: &mut Vec<PathBuf>, dir: PathBuf) {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".img.src"))
-            {
-                out.push(p);
+    for entry in fs::read_dir(dir).map_err(|e| Error::Msg(format!("{}: {e}", dir.display())))? {
+        visit(entry?)?;
+    }
+    Ok(())
+}
+
+fn collect_sidecar_paths(docs_root: &Path) -> Result<Vec<PathBuf>> {
+    fn add(out: &mut Vec<PathBuf>, entry: fs::DirEntry) -> Result<()> {
+        if !entry.file_type()?.is_file() {
+            bail!("{}: expected a regular sidecar", entry.path().display());
+        }
+        out.push(entry.path());
+        Ok(())
+    }
+    fn images(out: &mut Vec<PathBuf>, dir: &Path) -> Result<()> {
+        visit_sidecar_dir(dir, |e| {
+            if e.file_name().as_encoded_bytes().ends_with(b".img.src") {
+                add(out, e)?;
             }
-        }
+            Ok(())
+        })
+    }
+    fn extract(out: &mut Vec<PathBuf>, root: &Path) -> Result<()> {
+        visit_sidecar_dir(&root.join("extract"), |e| {
+            if e.file_name() == "RomFS.img.src" {
+                add(out, e)?;
+            } else if e.file_name() == crate::extract::PROGRAMS {
+                images(out, &e.path())?;
+            }
+            Ok(())
+        })
     }
 
-    let extract = docs_root.join("extract");
-    push_if_file(&mut out, extract.join("RomFS.img.src"));
-    push_dir_srcs(&mut out, extract.join("romfs_programs"));
-
-    if let Ok(rd) = std::fs::read_dir(docs_root.join("slots")) {
-        for e in rd.flatten() {
-            let ex = e.path().join("extract");
-            push_if_file(&mut out, ex.join("RomFS.img.src"));
-            push_dir_srcs(&mut out, ex.join("romfs_programs"));
-        }
+    if !fs::symlink_metadata(docs_root)?.is_dir() {
+        bail!(
+            "{}: expected a real Documents directory",
+            docs_root.display()
+        );
     }
-
-    if let Ok(rd) = std::fs::read_dir(docs_root.join("games")) {
-        for e in rd.flatten() {
-            push_dir_srcs(&mut out, e.path().join("aoc"));
-        }
+    let mut out = Vec::new();
+    extract(&mut out, docs_root)?;
+    for parent in ["slots", "games"] {
+        visit_sidecar_dir(&docs_root.join(parent), |e| {
+            let kind = e.file_type()?;
+            if kind.is_symlink() {
+                bail!("{}: refusing a linked slot or game", e.path().display());
+            }
+            if kind.is_dir() {
+                if parent == "slots" {
+                    extract(&mut out, &e.path())?;
+                } else {
+                    images(&mut out, &e.path().join("aoc"))?;
+                }
+            }
+            Ok(())
+        })?;
     }
-    out
+    out.sort();
+    Ok(out)
 }
 
 fn map_nca_name(current: &str, renames: &[(String, String)]) -> String {
@@ -1272,11 +1298,176 @@ fn map_nca_name(current: &str, renames: &[(String, String)]) -> String {
     current.to_string()
 }
 
-/// Re-points every `DMSRC002` sidecar under `docs_root` referencing `old_rel` to `new_rel`
-/// (updating renamed `.nca` → `.ncz` entry names), verifying every rebound sidecar through a
-/// full `Mount::open` (including SHA-256 verification of the RomFS tables) before committing any
-/// rename. If any sidecar fails verification, all temporary files are removed and no existing
-/// sidecar is modified.
+/// A failed rebind. The caller must retain **both** containers if any descriptor
+/// could not be restored; otherwise no descriptor was left pointing at the new one.
+#[derive(Debug)]
+pub struct RebindError {
+    pub error: Error,
+    pub keep_both: bool,
+}
+
+impl std::fmt::Display for RebindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for RebindError {}
+
+/// Exclusive creation protects stale backups and pre-existing symlinks. Own the
+/// file before writing any bytes so even a short write is cleaned up.
+struct RebindFile {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl RebindFile {
+    fn write(dst: &Path, suffix: &str, bytes: &[u8]) -> Result<Self> {
+        let mut path = dst.as_os_str().to_owned();
+        path.push(suffix);
+        let path = PathBuf::from(path);
+        let mut f =
+            File::create_new(&path).map_err(|e| Error::Msg(format!("{}: {e}", path.display())))?;
+        let tmp = Self {
+            path,
+            cleanup: true,
+        };
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(tmp)
+    }
+}
+
+impl Drop for RebindFile {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct StagedRebind {
+    dst: PathBuf,
+    replacement: RebindFile,
+    original: RebindFile,
+}
+
+fn stage_rebinds(
+    docs_root: &Path,
+    old_rel: &str,
+    new_rel: &str,
+    nca_renames: &[(String, String)],
+    keys: &Arc<Keys>,
+) -> Result<Vec<StagedRebind>> {
+    use std::io::Read;
+    check_stored_path(old_rel)?;
+    check_stored_path(new_rel)?;
+    let mut staged = Vec::new();
+    for dst in collect_sidecar_paths(docs_root)? {
+        let mut raw = Vec::new();
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&dst)
+            .and_then(|mut f| f.read_to_end(&mut raw))
+            .map_err(|e| Error::Msg(format!("{}: {e}", dst.display())))?;
+        if raw.starts_with(crate::romfs_src::SRC_MAGIC) {
+            crate::romfs_src::read_sidecar_within(docs_root, &dst)?;
+            continue;
+        }
+        let mut sc =
+            Sidecar::decode(&raw).map_err(|e| Error::Msg(format!("{}: {e}", dst.display())))?;
+        let base = Path::new(&sc.container) == Path::new(old_rel);
+        let update = sc.update_container.as_deref().map(Path::new) == Some(Path::new(old_rel));
+        if !base && !update {
+            continue;
+        }
+        // A SuperXCI names the same container twice. A full update can also
+        // supply both NCA names even when the containers themselves differ.
+        let full_update = sc.update.as_deref() == Some(&sc.program);
+        if base {
+            sc.container = new_rel.to_owned();
+        }
+        if (base && !full_update) || (update && full_update) {
+            sc.program = map_nca_name(&sc.program, nca_renames);
+        }
+        if update {
+            sc.update_container = Some(new_rel.to_owned());
+            sc.update = sc.update.map(|name| map_nca_name(&name, nca_renames));
+        }
+        // NCZBLOCK never adds a solid stream; an existing solid stream (e.g.
+        // in the other half of a merge) still requires its original flag.
+        let replacement = RebindFile::write(&dst, ".rebind.part", &sc.encode()?)?;
+        Mount::open(
+            docs_root,
+            &replacement.path,
+            Arc::clone(keys),
+            Config::default(),
+        )?;
+        let original = RebindFile::write(&dst, ".rebind.bak", &raw)?;
+        staged.push(StagedRebind {
+            dst,
+            replacement,
+            original,
+        });
+    }
+    Ok(staged)
+}
+
+fn commit_rebinds(
+    mut staged: Vec<StagedRebind>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> std::result::Result<usize, RebindError> {
+    for i in 0..staged.len() {
+        let item = &mut staged[i];
+        if let Err(e) = rename(&item.replacement.path, &item.dst) {
+            let mut message = format!("{}: commit failed: {e}", item.dst.display());
+            let mut keep_both = false;
+            for prev in staged[..i].iter_mut().rev() {
+                // On failure leave the exact original for manual recovery and
+                // keep trying all remaining restores, not just the first one.
+                prev.original.cleanup = false;
+                if let Err(e) = rename(&prev.original.path, &prev.dst) {
+                    keep_both = true;
+                    message.push_str(&format!(
+                        "; rollback failed for {}: {e} (backup: {}); keep both containers",
+                        prev.dst.display(),
+                        prev.original.path.display()
+                    ));
+                }
+            }
+            return Err(RebindError {
+                error: Error::Msg(message),
+                keep_both,
+            });
+        }
+        item.replacement.cleanup = false;
+    }
+    Ok(staged.len())
+}
+
+/// Verify every replacement through `Mount::open` (identity and RomFS tables
+/// hash) and stage every original before publishing the first rename. Callers
+/// serialize changes to the library and check `RebindError::keep_both` before
+/// deleting either container. This rolls back I/O failures, not process crashes.
+pub fn rebind_sidecars_for_container_transactional(
+    docs_root: &Path,
+    old_rel: &str,
+    new_rel: &str,
+    nca_renames: &[(String, String)],
+    keys: &Arc<Keys>,
+) -> std::result::Result<usize, RebindError> {
+    let staged =
+        stage_rebinds(docs_root, old_rel, new_rel, nca_renames, keys).map_err(|error| {
+            RebindError {
+                error,
+                keep_both: false,
+            }
+        })?;
+    commit_rebinds(staged, |src, dst| fs::rename(src, dst))
+}
+
+/// Convenience wrapper discarding `RebindError::keep_both`.
 pub fn rebind_sidecars_for_container(
     docs_root: &Path,
     old_rel: &str,
@@ -1284,54 +1475,8 @@ pub fn rebind_sidecars_for_container(
     nca_renames: &[(String, String)],
     keys: &Arc<Keys>,
 ) -> Result<usize> {
-    let candidates = collect_sidecar_paths(docs_root);
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-
-    let verify_result: Result<()> = (|| {
-        for path in candidates {
-            let Ok(mut sc) = read_sidecar(&path) else {
-                continue; // skip DMSRC001 or unrelated files
-            };
-            let mut changed = false;
-            if sc.container == old_rel {
-                sc.container = new_rel.to_string();
-                sc.program = map_nca_name(&sc.program, nca_renames);
-                sc.flags &= !FLAG_SOLID_NCZ;
-                changed = true;
-            }
-            if sc.update_container.as_deref() == Some(old_rel) {
-                sc.update_container = Some(new_rel.to_string());
-                if let Some(u) = sc.update.take() {
-                    sc.update = Some(map_nca_name(&u, nca_renames));
-                }
-                sc.flags &= !FLAG_SOLID_NCZ;
-                changed = true;
-            }
-            if !changed {
-                continue;
-            }
-            let bytes = sc.encode()?;
-            let tmp = PathBuf::from(format!("{}.rebind.part", path.display()));
-            std::fs::write(&tmp, &bytes)?;
-            staged.push((tmp.clone(), path.clone()));
-            // Full DirectArchive mount + SHA-256 RomFS tables verification against the new container!
-            let _mount = Mount::open(docs_root, &tmp, Arc::clone(keys), Config::default())?;
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = verify_result {
-        for (tmp, _) in &staged {
-            let _ = std::fs::remove_file(tmp);
-        }
-        return Err(e);
-    }
-
-    let count = staged.len();
-    for (tmp, dst) in staged {
-        std::fs::rename(&tmp, &dst)?;
-    }
-    Ok(count)
+    rebind_sidecars_for_container_transactional(docs_root, old_rel, new_rel, nca_renames, keys)
+        .map_err(|e| e.error)
 }
 
 /// `{path: (is dir, image offset, size)}` of a DMROMFS2 (or DMROMFS1) image's index, depth-first:
@@ -2037,11 +2182,139 @@ mod tests {
     }
 
     #[test]
+    fn rebind_rolls_back_committed_prefix_and_reports_incomplete_recovery() {
+        let root =
+            std::env::temp_dir().join(format!("ibuilder-nup-rebind-rb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("games")).unwrap();
+        fs::create_dir_all(root.join("extract")).unwrap();
+        fs::create_dir_all(root.join("slots/0100000000010000/extract")).unwrap();
+        fs::create_dir_all(root.join("slots/0100000000020000/extract")).unwrap();
+
+        let romfs = g::romfs(&[("a.bin", vec![0x33; 1_200_000])], &[]);
+        let prog = g::program_nca(g::exefs(b"M"), &romfs);
+        let nsp = root.join("games/g.nsp");
+        fs::write(&nsp, g::pfs0(&[("prog.nca", prog)])).unwrap();
+        let keys = Arc::new(g::keys());
+        let imgs = [
+            root.join("extract/RomFS.img"),
+            root.join("slots/0100000000010000/extract/RomFS.img"),
+            root.join("slots/0100000000020000/extract/RomFS.img"),
+        ];
+        for img in &imgs {
+            write_descriptor(&root, &nsp, None, &keys, img, &DescriptorOptions::default()).unwrap();
+        }
+        let orig_bytes: Vec<_> = imgs
+            .iter()
+            .map(|i| fs::read(sidecar_path(i)).unwrap())
+            .collect();
+        let nsz = root.join("games/g.nsz");
+        let part = root.join("games/g.nsz.part");
+        let rep = hc_vfs::compress::compress_to_nsz_part(
+            &nsp,
+            &part,
+            &keys,
+            &hc_vfs::compress::Options::default(),
+            &mut |_, _| true,
+        )
+        .unwrap();
+        fs::rename(&part, &nsz).unwrap();
+
+        // 1. Clean rollback on 3rd commit failure.
+        let staged = stage_rebinds(
+            &root,
+            "games/g.nsp",
+            "games/g.nsz",
+            &rep.renamed_entries,
+            &keys,
+        )
+        .unwrap();
+        assert_eq!(staged.len(), 3);
+        let mut commits = 0;
+        let err = commit_rebinds(staged, |s, d| {
+            if s.as_os_str().to_string_lossy().ends_with(".rebind.part") {
+                commits += 1;
+                if commits == 3 {
+                    return Err(std::io::Error::other("injected commit failure"));
+                }
+            }
+            fs::rename(s, d)
+        })
+        .unwrap_err();
+        assert!(!err.keep_both);
+        for (img, orig) in imgs.iter().zip(&orig_bytes) {
+            assert_eq!(fs::read(sidecar_path(img)).unwrap(), *orig);
+        }
+
+        // 2. Rollback failure sets keep_both=true while still restoring other descriptors.
+        let staged = stage_rebinds(
+            &root,
+            "games/g.nsp",
+            "games/g.nsz",
+            &rep.renamed_entries,
+            &keys,
+        )
+        .unwrap();
+        let mut commits = 0;
+        let mut rollbacks = 0;
+        let err = commit_rebinds(staged, |s, d| {
+            let name = s.as_os_str().to_string_lossy();
+            if name.ends_with(".rebind.part") {
+                commits += 1;
+                if commits == 3 {
+                    return Err(std::io::Error::other("injected commit failure"));
+                }
+            } else if name.ends_with(".rebind.bak") {
+                rollbacks += 1;
+                if rollbacks == 1 {
+                    return Err(std::io::Error::other("injected rollback failure"));
+                }
+            }
+            fs::rename(s, d)
+        })
+        .unwrap_err();
+        assert!(err.keep_both);
+        assert_eq!(rollbacks, 2, "must still attempt remaining restores");
+        assert_eq!(fs::read(sidecar_path(&imgs[0])).unwrap(), orig_bytes[0]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rebind_refuses_broken_descriptors_and_links_without_publishing() {
+        let root =
+            std::env::temp_dir().join(format!("ibuilder-nup-rebind-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("extract")).unwrap();
+        fs::write(root.join("extract/RomFS.img.src"), b"CORRUPT").unwrap();
+        let err = rebind_sidecars_for_container_transactional(
+            &root,
+            "games/a.nsp",
+            "games/a.nsz",
+            &[],
+            &Arc::new(g::keys()),
+        )
+        .unwrap_err();
+        assert!(!err.keep_both);
+
+        fs::remove_file(root.join("extract/RomFS.img.src")).unwrap();
+        fs::create_dir_all(root.join("slots")).unwrap();
+        std::os::unix::fs::symlink(root.join("extract"), root.join("slots/0100000000010000"))
+            .unwrap();
+        let err = rebind_sidecars_for_container_transactional(
+            &root,
+            "games/a.nsp",
+            "games/a.nsz",
+            &[],
+            &Arc::new(g::keys()),
+        )
+        .unwrap_err();
+        assert!(!err.keep_both);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rebind_sidecars_switches_built_game_from_nsp_to_256k_nsz_seamlessly() {
-        let root = std::env::temp_dir().join(format!(
-            "ibuilder-nup-rebind-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("ibuilder-nup-rebind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("games")).unwrap();
         std::fs::create_dir_all(root.join("extract")).unwrap();
@@ -2057,12 +2330,29 @@ mod tests {
         let keys = Arc::new(g::keys());
         let active_img = root.join("extract/RomFS.img");
         let slot_img = root.join("slots/0100000000010000/extract/RomFS.img");
-        write_descriptor(&root, &nsp, None, &keys, &active_img, &DescriptorOptions::default()).unwrap();
-        write_descriptor(&root, &nsp, None, &keys, &slot_img, &DescriptorOptions::default()).unwrap();
+        write_descriptor(
+            &root,
+            &nsp,
+            None,
+            &keys,
+            &active_img,
+            &DescriptorOptions::default(),
+        )
+        .unwrap();
+        write_descriptor(
+            &root,
+            &nsp,
+            None,
+            &keys,
+            &slot_img,
+            &DescriptorOptions::default(),
+        )
+        .unwrap();
 
         // Read a slice before compression.
         let active_src = sidecar_path(&active_img);
-        let m_before = Mount::open(&root, &active_src, Arc::clone(&keys), Config::default()).unwrap();
+        let m_before =
+            Mount::open(&root, &active_src, Arc::clone(&keys), Config::default()).unwrap();
         let mut before_buf = vec![0u8; 4096];
         m_before.read_image_at(32, &mut before_buf).unwrap();
         drop(m_before);

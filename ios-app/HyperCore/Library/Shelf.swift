@@ -960,9 +960,13 @@ final class Shelf: ObservableObject {
     }
 
     private var startingPlay = false
+    var storageInUse: Bool {
+        startingPlay || preparing != nil || playing != nil || exporting != nil || !copyingBeforeDelete.isEmpty
+    }
     private var prepareAskProgramIndex: Int?
 
     func play(_ item: ShelfItem, programIndex: Int? = nil) {
+        guard !ShaderPrep.shared.storageMaintenance else { notice = ConsoleStrings.storageWorking; return }
         let testWithdrawn = FlagDoctor.shared.playAsked()
         // a test of the flag doctor whose launch goes nowhere (refused here, or given up below) gives the player's settings back at once
         let givenUp = { FlagDoctor.shared.withdrawUnstarted() }
@@ -1033,6 +1037,7 @@ final class Shelf: ObservableObject {
 
     /// The play itself, once the shaders question is settled.
     private func goPlay(_ g: GameEntry, skipRefill: Bool = false, programIndex: Int? = nil) {
+        guard !ShaderPrep.shared.storageMaintenance else { notice = ConsoleStrings.storageWorking; return }
         startingPlay = true
         let givenUp = { FlagDoctor.shared.withdrawUnstarted() }
         Task { @MainActor in
@@ -1052,6 +1057,7 @@ final class Shelf: ObservableObject {
             DrawNothing.guardPlay(g, cancelled: givenUp) {
                 HeatGate.shared.gate(g.name, cancelled: givenUp) { [weak self] in
                     guard let self else { return }
+                    if ShaderPrep.shared.storageMaintenance { givenUp(); self.notice = ConsoleStrings.storageWorking; return }
                     guard !ShaderPrep.shared.busyElsewhere else {
                         givenUp()
                         RunJournal.app("play refused after heat gate: a build or a game is already running (\(g.name))")
@@ -1119,6 +1125,7 @@ final class Shelf: ObservableObject {
     /// confirmation was up: they read the game's file and folder), or a shader preparation of this game writes into `games/<id>/` (it would
     /// recreate the folder with only its `prepare.tsv`: a ghost game).  Asked again by `delete` / `removeDownload` themselves, at confirmation.
     func deleteBlocker(_ item: ShelfItem, chain: ChainRunner) -> String? {
+        if ShaderPrep.shared.storageMaintenance { return ConsoleStrings.storageWorking }
         // an export reads the game's folder, its file and its build in Documents, and swaps that build in while its sheet is up (`IPAExport.preparing`)
         if IPAExport.isExporting || exporting != nil {
             return String(localized: "Un export IPA est en cours : rien n'est supprimé, réessaie quand il est fini.")

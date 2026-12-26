@@ -574,9 +574,10 @@ typedef void (*ibuilder_import_progress_fn)(void *user, double fraction);
 int ibuilder_import_normalize(const char *path, int *cancel, ibuilder_import_progress_fn progress, void *user, char *buf, int cap);
 
 /* ibuilder_compress_game  compresses a local .nsp or .xci into a 256 KiB-aligned NCZBLOCK .nsz beside it,
- * verifies the output, atomically rebinds every affected DMSRC002 DirectArchive sidecar under `docs`, and removes
- * the original file only after full verification.  Returns 0 on success (JSON in buf: path, original_bytes,
- * compressed_bytes, rebound), 1 when skipped because savings < 5% or no compressible NCA exists (JSON in buf:
+ * verifies every entry and rebinds DMSRC002 descriptors with rollback on error. Only a verified NSP can be
+ * removed. XCI retains non-game partitions in the original. Returns 0 on conversion (JSON in buf: path,
+ * original_bytes, compressed_bytes, rebound, retained: null or reason, freed_bytes), IBUILDER_E_BUSY if in use,
+ * 1 when skipped because savings < 5% or no compressible NCA exists (JSON in buf:
  * skipped=true, reason, original_bytes, compressed_bytes), IBUILDER_E_CANCELLED on cancel, IBUILDER_E_IO on error. */
 int ibuilder_compress_game(const char *docs, const char *path, int *cancel, ibuilder_import_progress_fn progress, void *user, char *buf, int cap);
 

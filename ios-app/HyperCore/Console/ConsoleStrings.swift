@@ -267,10 +267,10 @@ enum ConsoleStrings {
     static var nszCompressTitle: String { pick(zh: "压缩为分块 NSZ", hant: "壓縮為分塊 NSZ", fr: "Compresser en NSZ par blocs", en: "Compress to block NSZ") }
     static var nszCompressDesc: String {
         pick(
-            zh: "将 .nsp / .xci 压为 256 KiB 对齐分块 .nsz（匹配 DirectArchive 块大小）。已构建游戏会自动重绑，无需重建或重编着色器；节省不足 5% 时自动取消。",
-            hant: "將 .nsp / .xci 壓為 256 KiB 對齊分塊 .nsz（匹配 DirectArchive 區塊大小）。已建置遊戲會自動重綁，無需重建或重編著色器；節省不足 5% 時自動取消。",
-            fr: "Compresse le .nsp / .xci en .nsz par blocs de 256 Kio (aligné sur DirectArchive). Les jeux déjà construits sont reliés automatiquement sans recompiler les shaders ; annulé si le gain est inférieur à 5 %.",
-            en: "Compresses .nsp / .xci into 256 KiB-aligned block .nsz (matching DirectArchive). Built games rebind automatically without rebuilding shaders; skipped if savings are under 5%."
+            zh: "按 256 KiB 分块压缩并逐块校验，尝试更新已构建游戏的引用。文件缩小不足 5% 时跳过。XCI 原件会保留。",
+            hant: "按 256 KiB 分塊壓縮並逐塊驗證，嘗試更新已建置遊戲的參照。檔案縮小不足 5% 時略過。保留 XCI 原檔。",
+            fr: "Compression et vérification par blocs de 256 Kio, avec mise à jour des références. Gain minimal : 5 %. Les XCI sont conservés.",
+            en: "Compress and verify 256 KiB blocks, then update game references. Skips reductions under 5%. Original XCIs are kept."
         )
     }
     static var nszCompressButton: String { pick(zh: "压缩为分块 NSZ", hant: "壓縮為分塊 NSZ", fr: "Compresser en .nsz", en: "Compress to .nsz") }
@@ -283,6 +283,14 @@ enum ConsoleStrings {
             en: "Requires temporary free space equal to the source file. The original file is removed only after full verification and DirectArchive rebinding."
         )
     }
+    static var storageWorking: String { pick(zh: "正在压缩游戏或裁剪缓存，请稍后重试。", hant: "正在壓縮遊戲或裁剪快取，請稍後重試。", fr: "Opération de stockage en cours. Réessaie plus tard.", en: "Storage maintenance in progress. Try again later.") }
+    static var nszCardConfirm: String {
+        pick(zh: "NSZ 只包含 XCI 的游戏分区。将保留原卡带镜像，并额外占用新文件的空间。", hant: "NSZ 只包含 XCI 的遊戲分割區。將保留原卡匣映像，並額外佔用新檔案的空間。", fr: "Seule la partition de jeu sera copiée. Le XCI sera conservé, le NSZ prendra de la place en plus.", en: "Only the game partition is converted. The original XCI stays and the new NSZ takes additional space.")
+    }
+    static func nszOriginalKept(card: Bool, size: String) -> String {
+        card ? pick(zh: "已生成 NSZ（\(size)）。原 XCI 已保留，未释放空间。", hant: "已產生 NSZ（\(size)）。原 XCI 已保留，未釋放空間。", fr: "NSZ créé (\(size)). XCI conservé, aucun espace libéré.", en: "NSZ created (\(size)). Original XCI kept; no space freed.")
+            : pick(zh: "已生成 NSZ（\(size)），但未删除原文件。请检查两份文件，未计入节省空间。", hant: "已產生 NSZ（\(size)），但未刪除原檔。請檢查兩份檔案，未計入節省空間。", fr: "NSZ créé (\(size)), original non supprimé. Vérifie les deux fichiers.", en: "NSZ created (\(size)), but the original was not removed. Check both files; no savings counted.")
+    }
     static var nszCompressing: String { pick(zh: "正在压缩并校验…", hant: "正在壓縮並驗證…", fr: "Compression et vérification…", en: "Compressing & verifying…") }
     static var nszCompressCancel: String { pick(zh: "取消", hant: "取消", fr: "Annuler", en: "Cancel") }
     static var nszCompressCancelled: String { pick(zh: "已取消压缩，原文件未改动。", hant: "已取消壓縮，原檔案未更動。", fr: "Compression annulée, fichier d'origine conservé.", en: "Compression cancelled; original file kept.") }
@@ -292,7 +300,7 @@ enum ConsoleStrings {
     static var nszCompressBusy: String { pick(zh: "构建、游玩或着色器准备进行中，请稍后再压缩。", hant: "建置、遊玩或著色器準備進行中，請稍後再壓縮。", fr: "Un build, un jeu ou une préparation est en cours.", en: "Busy with a build, game or shader prep.") }
     static func nszCompressDone(saved: String, before: String, after: String, rebound: Int) -> String {
         let suffix = rebound > 0
-            ? pick(zh: "（已自动重绑，可直接游玩）", hant: "（已自動重綁，可直接遊玩）", fr: " (relié automatiquement, prêt à jouer)", en: " (rebound automatically, ready to play)")
+            ? pick(zh: "（已更新游戏引用）", hant: "（已更新遊戲參照）", fr: " (références mises à jour)", en: " (references updated)")
             : ""
         return pick(
             zh: "已压缩：\(before) → \(after)，节省 \(saved)\(suffix)",

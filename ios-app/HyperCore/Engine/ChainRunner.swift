@@ -381,6 +381,7 @@ final class ChainRunner: ObservableObject {
 
     /// Why a build may not start for now although none runs (both end by themselves), or nil.  `start` refuses then: ask before it when the person must be told.
     static var startBlocker: String? {
+        if ShaderPrep.shared.storageMaintenance { return ConsoleStrings.storageWorking }
         if PartialBuild.isDiscarding { return String(localized: "Écartement d'un build partiel en cours : réessaie dans un instant.") }
         if IPAExport.isExporting { return String(localized: "Un export IPA est en cours : attends sa fin avant de lancer un build.") }
         return nil
@@ -834,6 +835,7 @@ final class ChainRunner: ObservableObject {
     /// launch goes straight to a boot with no build before it, and a flag that only reached the
     /// engine during a build would do nothing on that path.
     func play(game: GameEntry? = nil) {
+        guard !ShaderPrep.shared.storageMaintenance else { playFailure = ConsoleStrings.storageWorking; return }
         guard !running else {
             // a build that waited for the same cool-down started first: said, instead of a game screen that turns for ever over a build
             if !lastRunWasPlay {
@@ -936,7 +938,7 @@ final class ChainRunner: ObservableObject {
     /// Re-assembles and re-signs only the host framework (the extracted game, the NROs and the shaders are kept), with the engine host that is active now:
     /// the config is written again first (the trusted OTA host and the framework id are resolved from `HostStore`), and the run is journalled and held like a build.
     func reassembleHost(for titleID: String, onComplete: ((Int32) -> Void)? = nil) {
-        guard !running, !ExportedGame.isPlayer else {
+        guard !running, !ExportedGame.isPlayer, !ShaderPrep.shared.storageMaintenance else {
             onComplete?(1)
             return
         }
@@ -1081,7 +1083,7 @@ final class ChainRunner: ObservableObject {
     /// without reassembling the engine host or touching modules/shaders. Signs a staged copy first and swaps atomically so
     /// a failure leaves the previous framework intact.
     func resignFramework(for titleID: String, onComplete: ((Int32) -> Void)? = nil) {
-        guard !running, !ExportedGame.isPlayer else {
+        guard !running, !ExportedGame.isPlayer, !ShaderPrep.shared.storageMaintenance else {
             onComplete?(1)
             return
         }
