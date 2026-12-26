@@ -620,61 +620,7 @@ struct SettingsHome: View {
             switchRow("Garder le cache de traduction", "Un rebuild réutilise les shaders déjà traduits au lieu de tout retraduire (Ocarina sur Mac : 1 042 s → 41 s). Occupe jusqu'à 4 Go, les plus anciens sont retirés d'abord. Désactivé, il est quand même gardé si « Shaders construits avant le premier lancement » n'est pas sur « Tous ».", $keepCache) { AppSettings.set("shader_cache_keep", bool: $0) }
             separator
             foundText([ConsoleStrings.shaderCacheCapTitle, ConsoleStrings.shaderCacheCapHint, "shadercache", "上限", "limit", "4 GB", "2 GB", "1 GB", "512 MB"]) {
-                let limitBytes = Self.cacheLimitBytes(for: cacheLimitGiB)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: ConsoleStrings.shaderCacheCapTitle)
-                            .font(Theme.body(14, .medium))
-                            .foregroundStyle(Theme.text)
-                        Spacer(minLength: 4)
-                        if shaderCache > Int64(limitBytes) {
-                            Button(ConsoleStrings.shaderCachePruneNow) { pruneShaderCacheToLimit() }
-                                .font(Theme.body(12, .semibold))
-                                .buttonStyle(.glass)
-                                .buttonBorderShape(.capsule)
-                                .disabled(busy || pruningCache)
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        ForEach([
-                            ("0.5", "512 MB"),
-                            ("1", "1 GB"),
-                            ("2", "2 GB"),
-                            ("4", "4 GB"),
-                        ], id: \.0) { raw, label in
-                            let on = cacheLimitGiB == raw
-                            Button {
-                                cacheLimitGiB = raw
-                                AppSettings.set("shader_cache_gib", string: raw)
-                            } label: {
-                                Text(verbatim: label)
-                                    .font(Theme.body(12, .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(on ? Theme.text : Theme.muted)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(on ? Theme.accent.opacity(0.14) : Theme.ground)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .strokeBorder(on ? Theme.accent.opacity(0.7) : Theme.line, lineWidth: 1)
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .consoleTarget("set.cachecap.\(raw)", layer: .settings) {
-                                cacheLimitGiB = raw
-                                AppSettings.set("shader_cache_gib", string: raw)
-                            }
-                        }
-                    }
-                    Text(verbatim: ConsoleStrings.shaderCacheCapHint)
-                        .font(Theme.body(11))
-                        .foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 12)
+                shaderCacheLimitRow
             }
             separator
             switchRow("Pré-chauffe nocturne sur chargeur", "Après un build, prépare les shaders restants quand l'\(DeviceCompat.deviceWord) est branché et n'est pas chaud, le plus souvent la nuit.", $autoOvernightPrep) { AppSettings.set("auto_overnight_prep", bool: $0) }
@@ -1238,6 +1184,66 @@ struct SettingsHome: View {
         return UInt64(max(0.25, val) * Double(1 << 30))
     }
 
+    private static let cacheLimitChoices: [(raw: String, label: String)] = [
+        ("0.5", "512 MB"),
+        ("1", "1 GB"),
+        ("2", "2 GB"),
+        ("4", "4 GB"),
+    ]
+
+    private var shaderCacheLimitRow: some View {
+        let limitBytes = Self.cacheLimitBytes(for: cacheLimitGiB)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(verbatim: ConsoleStrings.shaderCacheCapTitle)
+                    .font(Theme.body(14, .medium))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 4)
+                if shaderCache > Int64(limitBytes) {
+                    Button(ConsoleStrings.shaderCachePruneNow) { pruneShaderCacheToLimit() }
+                        .font(Theme.body(12, .semibold))
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .disabled(busy || pruningCache)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(Self.cacheLimitChoices, id: \.raw) { choice in
+                    let on = cacheLimitGiB == choice.raw
+                    Button {
+                        cacheLimitGiB = choice.raw
+                        AppSettings.set("shader_cache_gib", string: choice.raw)
+                    } label: {
+                        Text(verbatim: choice.label)
+                            .font(Theme.body(12, .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(on ? Theme.text : Theme.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(on ? Theme.accent.opacity(0.14) : Theme.ground)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(on ? Theme.accent.opacity(0.7) : Theme.line, lineWidth: 1)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .consoleTarget("set.cachecap.\(choice.raw)", layer: .settings) {
+                        cacheLimitGiB = choice.raw
+                        AppSettings.set("shader_cache_gib", string: choice.raw)
+                    }
+                }
+            }
+            Text(verbatim: ConsoleStrings.shaderCacheCapHint)
+                .font(Theme.body(11))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
     private func pruneShaderCacheToLimit() {
         guard !busy, !pruningCache else { return }
         let limit = Self.cacheLimitBytes(for: cacheLimitGiB)
@@ -1250,7 +1256,7 @@ struct SettingsHome: View {
                 case .success(let outcome):
                     note = ConsoleStrings.shaderCachePruned(freed: byteText(outcome.freedBytes))
                     refreshStorage()
-                case .failure(let err):
+                case .failure(.failed(let err)):
                     note = err
                 }
             }

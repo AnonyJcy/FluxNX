@@ -700,8 +700,12 @@ enum Engine {
         var freedBytes: Int64
     }
 
+    enum ShaderCachePruneError: Error {
+        case failed(String)
+    }
+
     /// Compacts PackCas archives and prunes legacy files in `Documents/shadercache/` down to `maxBytes`.
-    static func pruneShaderCache(maxBytes: UInt64) -> Result<ShaderCachePruneOutcome, String> {
+    static func pruneShaderCache(maxBytes: UInt64) -> Result<ShaderCachePruneOutcome, ShaderCachePruneError> {
         let docs = documents.path
         var buf = [CChar](repeating: 0, count: 4096)
         let rc: Int32 = docs.withCString { d in
@@ -713,7 +717,7 @@ enum Engine {
         guard rc == 0,
               let data = text.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return .failure(text.isEmpty ? "erreur \(rc)" : text)
+            return .failure(.failed(text.isEmpty ? "erreur \(rc)" : text))
         }
         return .success(ShaderCachePruneOutcome(
             beforeBytes: (obj["before_bytes"] as? NSNumber)?.int64Value ?? 0,
