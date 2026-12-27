@@ -21,7 +21,7 @@ Switch Play converts your own dumps into native ARM64 + Metal 4 games directly o
 Check [FluxNX Releases](https://github.com/AnonyJcy/FluxNX/releases) for published builds, or [build from source](#build-from-source).
 The inherited `apps.json` catalogue points to upstream iBuilder releases, **not** Switch Play updates.
 
-`main` is the stable branch. Development builds use `fork-v027` in [Build IPA](https://github.com/AnonyJcy/FluxNX/actions/workflows/build-ipa.yml).
+`main` is the stable branch. Development builds use `dev` in [Build IPA](https://github.com/AnonyJcy/FluxNX/actions/workflows/build-ipa.yml).
 For an artifact without a public release, leave **publish** unchecked and enter `v` followed by the project's marketing version.
 
 ## Highlights

@@ -3,7 +3,7 @@ name: Build IPA
 # Builds the iBuilder IPA on GitHub and publishes it as the release <tag>, then hands the release to release.yml (verify + apps.json pull request).
 #
 #   gh workflow run build-ipa.yml -f tag=v0.2.0 -f publish=true    build main, attach iBuilder-0.2.0.ipa (+ .sha256) to the release v0.2.0, publish it, run release.yml
-#   gh workflow run build-ipa.yml --ref fork-v027 -f tag=v0.2.0   build only: the IPA is a workflow artifact, no release is touched
+#   gh workflow run build-ipa.yml --ref dev -f tag=v0.2.7         build only: the IPA is a workflow artifact, no release is touched
 #   git push <remote> v0.2.0                                     the same as the first line, for the tagged commit
 #
 # What is built here and what is not:

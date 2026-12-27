@@ -12,7 +12,7 @@ name: CI
 # with every stable release and would turn a green main red without a commit). The workspace is edition 2024, which needs Rust 1.85 or newer. Bump the pin on purpose, in a pull request
 # that also fixes what the new clippy says.
 #
-# Third-party actions are pinned by full commit SHA (the tag is in the comment); dependabot (.github/dependabot.yml) proposes the bumps. The two release binaries (gitleaks, actionlint)
+# Third-party actions are pinned by full commit SHA (the tag is in the comment) and updated manually. The two release binaries (gitleaks, actionlint)
 # are pinned by version AND by sha256; cargo-nextest is pinned by version and installed by taiki-e/install-action, which checks the release's checksum.
 # Speed: every compiling job restores a Swatinem/rust-cache keyed by the job, the toolchain and Cargo.lock (saved on main only, so a pull request cannot poison it); the test job runs the
 # suite with cargo-nextest (one process per test, all cores busy, no slow test holding a binary's other tests back) and builds the release profile without LTO (see the job).
