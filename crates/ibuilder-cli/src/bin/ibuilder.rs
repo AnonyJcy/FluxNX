@@ -15,7 +15,9 @@ static GLOBAL: ibuilder_alloc::BigBlocks = ibuilder_alloc::BigBlocks;
 #[global_allocator]
 static GLOBAL: ibuilder_alloc::prof::Prof = ibuilder_alloc::prof::Prof;
 
-const USAGE: &str = "usage: ibuilder (--exefs <ExeFS dir> | --nup <game.nup> | --nsp <game.nsp|game.xci>) --out <dir> [options]
+fn usage() -> String {
+    let identifier = ibuilder_cli::adapters::DEFAULT_IDENTIFIER;
+    format!("usage: ibuilder (--exefs <ExeFS dir> | --nup <game.nup> | --nsp <game.nsp|game.xci>) --out <dir> [options]
 
   --exefs DIR       the game's ExeFS (main, sdk, subsdk0, ...): read only
   --nup FILE        a Switch 2 game in a .nup container (read only) instead of --exefs: stage 1 reads it into <out>/extract (ExeFS, RomFS.img written straight from the container,
@@ -40,7 +42,7 @@ const USAGE: &str = "usage: ibuilder (--exefs <ExeFS dir> | --nup <game.nup> | -
   --modules LIST    modules to rewrite, e.g. \"main subsdk0 sdk\"      [default: the profile's]
   --threads N       rewrite threads for the big module               [default: min(4, cores), less when memory or heat ask]
   --app-build ID    the id stamped on the framework                  [default: cli]
-  --identifier ID   the CodeDirectory identifier of the signature    [default: dev.ibuilder.app]
+  --identifier ID   the CodeDirectory identifier of the signature    [default: {identifier}]
   --shaders         also run stage 3 (shaders: the split of the RomFS and main, then the library the host takes), between the rewrite and the assembly.
                     Needs --shader-chain and --engine, and a build with --features shader-host-tools (the engine's tools run as child processes: Mac only)
   --shader-chain ID the host's shader chain: the library is b-<ID>.img (the app build's shader_chain)       [required with --shaders]
@@ -66,7 +68,8 @@ const USAGE: &str = "usage: ibuilder (--exefs <ExeFS dir> | --nup <game.nup> | -
                     it recorded; exit 1 when this code would decide one of them otherwise
 
 exit codes: 0 every stage ok, 1 a stage failed (stage 3 with no library included; the chain still ran to the end), 2 usage, 75 ended to be run again (memory before stage 3),
-            130 cancelled, 131 paused";
+            130 cancelled, 131 paused")
+}
 
 fn parse() -> Result<CliArgs, String> {
     parse_from(std::env::args().skip(1))
@@ -177,7 +180,7 @@ fn parse_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String>
                 std::process::exit(0);
             }
             "-h" | "--help" => {
-                println!("{USAGE}");
+                println!("{}", usage());
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other}")),
@@ -290,7 +293,7 @@ fn main() -> ExitCode {
     let args = match parse() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("ibuilder: {e}\n\n{USAGE}");
+            eprintln!("ibuilder: {e}\n\n{}", usage());
             return ExitCode::from(2);
         }
     };

@@ -639,17 +639,23 @@ const char *gameapp_relaxed_signing_env(void)
 #endif
 }
 
+/* An explicit export identifier wins over the running app's signature, even on the ad hoc path. */
+static void signing_identifier(char *ident, int cap, const char *requested, int requested_cap)
+{
+    if (requested && requested_cap > 1 && requested[0] != 0) {
+        snprintf(ident, (size_t) cap, "%.*s", requested_cap - 1, requested);
+    } else {
+        ibuilder_self_identifier(ident, cap);
+        if (ident[0] == 0) fill(ident, cap, "io.github.anonyjcy.fluxnx");
+    }
+}
+
 static int sign_cb(void *user, const char *framework_dir, const char *exe, char *mode, int mode_cap, char *identifier, int identifier_cap,
                    char *err, int err_cap)
 {
     (void) user;
     char ident[256] = {0};
-    if (identifier && identifier_cap > 1 && identifier[0] != 0) {
-        snprintf(ident, sizeof ident, "%.*s", identifier_cap - 1, identifier);
-    } else {
-        ibuilder_self_identifier(ident, (int) sizeof ident);
-        if (ident[0] == 0) snprintf(ident, sizeof ident, "dev.ibuilder.app");
-    }
+    signing_identifier(ident, (int) sizeof ident, identifier, identifier_cap);
     fill(identifier, identifier_cap, ident);
     if (err && err_cap > 0) err[0] = 0;
     int has_identity = (gameapp_identity_where() != 0);
@@ -719,12 +725,7 @@ static int sign_adhoc_cb(void *user, const char *framework_dir, const char *exe,
 {
     (void) user;
     char ident[256] = {0};
-    if (identifier && identifier_cap > 1 && identifier[0] != 0) {
-        snprintf(ident, sizeof ident, "%.*s", identifier_cap - 1, identifier);
-    } else {
-        ibuilder_self_identifier(ident, (int) sizeof ident);
-        if (ident[0] == 0) snprintf(ident, sizeof ident, "dev.ibuilder.app");
-    }
+    signing_identifier(ident, (int) sizeof ident, identifier, identifier_cap);
     fill(identifier, identifier_cap, ident);
     fill(mode, mode_cap, "adhoc(zsign, no certificate: export only)");
     char e[1024] = {0};
@@ -747,8 +748,7 @@ int gameapp_sign_framework_again(const char *framework_dir, const char *exe)
 {
     if (framework_dir == NULL || exe == NULL || framework_dir[0] == 0 || exe[0] == 0) return 11;
     char ident[256] = {0};
-    ibuilder_self_identifier(ident, (int) sizeof ident);
-    if (ident[0] == 0) snprintf(ident, sizeof ident, "dev.ibuilder.app");
+    signing_identifier(ident, (int) sizeof ident, NULL, 0);
     int rc = device_identity_sign(framework_dir, exe, ident);
     logln("[gameapp] sign again with this app's identity (an export-only build): %s/%s -> %d", framework_dir, exe, rc);
     return rc;

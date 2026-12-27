@@ -116,7 +116,7 @@ enum HostCapabilities {
         let liveRows = rows.filter(\.live)
         let liveOk = liveRows.filter(\.exported).count
         let inGame = String(localized: "[en jeu]")
-        var out = "iBuilderNX — \(String(localized: "Labo moteur"))\n"
+        var out = "\(AppIdentity.appName) — \(String(localized: "Labo moteur"))\n"
         out += String(localized: "app \(appVersion) · \(device) · moteur \(engine)") + "\n"
         out += String(localized: "\(n)/\(rows.count) fonctions du contrat exportées ; réglages en jeu : \(liveOk)/\(liveRows.count)") + "\n"
         out += String(localized: "(« exportée » ne prouve pas que la fonction agit : seulement qu'elle existe dans ce moteur)") + "\n\n"

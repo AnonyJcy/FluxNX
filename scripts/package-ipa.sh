@@ -359,6 +359,9 @@ python3 -I "$ROOT/scripts/scrub-build-paths.py" --changed-list "$SCRUBBED" "$APP
 # ---- 5. sign every Mach-O, entitlements included -------------------------------------------
 say "5. sign (entitlements: HyperCore.entitlements)"
 ENT="$ROOT/ios-app/HyperCore/Support/HyperCore.entitlements"
+# The executable is still named HyperCore. Sign the app with its bundle ID, not that filename.
+APP_ID="$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+[ -n "$APP_ID" ] || { echo 'missing app bundle identifier' >&2; exit 1; }
 SIGNER=""
 # ldid's plist reader refuses the DOCTYPE line and multi-line formatting that a well-formed
 # entitlements file has: hand it a flattened copy (same single key, one line).
@@ -374,11 +377,11 @@ sign_one() {
     codesign -f -s - --timestamp=none "$target" >/dev/null 2>&1
     SIGNER="codesign(ad-hoc, simulator, no entitlements)"
   elif command -v ldid >/dev/null 2>&1; then
-    if [ "$with_ent" = yes ]; then ldid -S"$ENT_ONELINE" "$target"; else ldid -S "$target"; fi
+    if [ "$with_ent" = yes ]; then ldid -I"$APP_ID" -S"$ENT_ONELINE" "$target"; else ldid -S "$target"; fi
     SIGNER="ldid"
   else
     if [ "$with_ent" = yes ]; then
-      codesign -f -s - --entitlements "$ENT_ONELINE" --timestamp=none "$target" >/dev/null 2>&1
+      codesign -f -s - --identifier "$APP_ID" --entitlements "$ENT_ONELINE" --timestamp=none "$target" >/dev/null 2>&1
     else
       codesign -f -s - --timestamp=none "$target" >/dev/null 2>&1
     fi
@@ -435,7 +438,7 @@ else
   STAGE="$BUILD/stage"; rm -rf "$STAGE"; mkdir -p "$STAGE/Payload"
   cp -R "$APP" "$STAGE/Payload/"
   SUFFIX=""; [ "$VARIANT" = light ] && SUFFIX="-Light"; [ "$VARIANT" = slot ] && SUFFIX="-Slot"
-  IPA="$OUT/iBuilderNX$SUFFIX-$(date +%Y%m%d-%H%M%S).ipa"
+  IPA="$OUT/Switch-Play$SUFFIX-$(date +%Y%m%d-%H%M%S).ipa"
   ( cd "$STAGE" && zip -9qry "$IPA" Payload )
   shasum -a 256 "$IPA" > "$IPA.sha256"
 fi

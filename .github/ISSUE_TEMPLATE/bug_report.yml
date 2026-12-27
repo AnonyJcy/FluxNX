@@ -15,8 +15,8 @@ body:
     id: build
     attributes:
       label: App build id
-      description: The version and build of the iBuilderNX app you run (Settings, or the IPA file name `iBuilderNX-<date>-<time>.ipa`; the build id `app_build` is in the bundle's HyperBuild.plist) or the commit you built.
-      placeholder: "e.g. 0.1.0 (202611290610), build id 20261129-061000-1a2b3c4d"
+      description: The Switch Play version and build in Settings, or the commit you built. The build id `app_build` is in the bundle's HyperBuild.plist.
+      placeholder: "e.g. 1.0.0 (202612280040), build id 20261228-004000-1a2b3c4d"
     validations:
       required: true
   - type: input

@@ -591,7 +591,7 @@ pub fn record_killed_build(
         return None;
     }
     Some(format!(
-        "  iBuilder offers to resume the build of {game} (Documents/gameapp.killed)"
+        "  Switch Play offers to resume the build of {game} (Documents/gameapp.killed)"
     ))
 }
 

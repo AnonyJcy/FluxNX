@@ -160,7 +160,7 @@ tag = tag or f"v{version}-{build}"
 if not url:
     url = f"https://github.com/{repo or 'OWNER/REPO'}/releases/download/{tag}/{os.path.basename(ipa).replace(' ', '.')}"
 entry = {"version": version, "buildVersion": build, "date": date,
-         "localizedDescription": notes or f"iBuilderNX {version} (build {build}).",
+          "localizedDescription": notes or f"{app['name']} {version} (build {build}).",
          "downloadURL": url, "size": size, "sha256": h.hexdigest(), "minOSVersion": minos}
 if not minos: del entry["minOSVersion"]
 vs = [v for v in app["versions"] if not (v.get("version") == version and v.get("buildVersion") == build)]

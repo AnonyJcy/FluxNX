@@ -138,7 +138,7 @@ final class ShaderPrep: ObservableObject {
 
     // MARK: Launch
 
-    static let overnightTaskID = "dev.ibuilder.app.shaderprep"
+    static let overnightTaskID = BackgroundTaskIDs.overnight()
 
     /// The processing task iOS handed us while the phone charges, held until the queue is empty or iOS takes the time back.
     private var backgroundTask: BGProcessingTask?

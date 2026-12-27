@@ -91,7 +91,7 @@ pub fn verdict(stamp: Option<&str>, pack: &Path, app_hyper_abi: u32) -> Verdict 
     };
     if s.export_only {
         return Verdict::Refused(
-            "signé pour l'export seulement : il ne se lance pas dans iBuilder".into(),
+            "signé pour l'export seulement : il ne se lance pas dans Switch Play".into(),
         );
     }
     if let Some(why) = abi_refusal(

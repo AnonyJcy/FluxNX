@@ -358,8 +358,10 @@ private func testLogExcerptKeepsTheBoot() {
 
     // Logs email subject/body when attaching the full logs zip vs standalone AIR report.
     let env = AirReportLogic.EnvironmentInfo(appVersion: "1.0", deviceModel: "iPhone16,1", osVersion: "iOS 18.0")
-    fcheck(AirReportLogic.mailSubject(env: env, packCount: 2, includesLogs: true).contains("iBuilderNX Logs"), "logs email subject names Logs")
-    fcheck(AirReportLogic.mailBody(env: env, games: [], attachmentName: "iBuilderNX logs.zip", includesLogs: true).contains("iBuilderNX logs.zip"), "logs email body names the zip attachment")
+    fcheck(AirReportLogic.mailSubject(env: env, packCount: 2, includesLogs: true).contains("Switch Play Logs"), "logs email subject names Logs")
+    let body = AirReportLogic.mailBody(env: env, games: [], attachmentName: "Switch Play logs.zip", includesLogs: true)
+    fcheck(body.hasPrefix("Switch Play diagnostic logs") && body.contains("Switch Play logs.zip"), "logs email body names the app and zip attachment")
+    fcheck(AirReportLogic.mailBody(env: env, games: []).hasPrefix("Switch Play AIR diagnostic report attached (Switch Play-air-report.txt)."), "standalone AIR report names the app and attachment")
 }
 
 private func testHeatGearNotices() {
@@ -840,7 +842,7 @@ private func testAirReportLogic() {
     // 4. Report formatting (with and without air_fallback.tsv)
     let env = AirReportLogic.EnvironmentInfo(appVersion: "1.0 (42)", deviceModel: "iPhone16,2", osVersion: "iOS 18.4.0")
     let reportWithTsv = AirReportLogic.formatReport(env: env, games: [gameA, gameB, gameC], generatedAt: Date(timeIntervalSince1970: 1_700_000_000))
-    fcheck(reportWithTsv.contains("# iBuilderNX AIR Report v1"), "report header present")
+    fcheck(reportWithTsv.contains("# Switch Play AIR Report v1"), "report header present")
     fcheck(reportWithTsv.contains("device: iPhone16,2"), "device model present")
     fcheck(reportWithTsv.contains("air_emitted_total: 4377"), "global air_emitted_total summed")
     fcheck(reportWithTsv.contains("air_fallback_total: 23"), "global air_fallback_total summed")
@@ -863,7 +865,7 @@ private func testAirReportLogic() {
     let redacted = LogRedactor.redact(AirReportLogic.redactPaths(rawPath, containerPaths: ["/var/mobile/Containers/Data/Application/11111111-2222-3333-4444-555555555555/Documents"]))
     fcheck(redacted.contains("<container>/shaders/s0/pack.txt"), "container/Documents path replaced with <container>")
     fcheck(!redacted.contains("11111111-2222-3333-4444-555555555555"), "container UUID removed")
-    fcheck(TempSweepLogic.isOurs(AirReportLogic.reportFileName), "TempSweepLogic cleans up iBuilderNX-air-report.txt after share")
+    fcheck(TempSweepLogic.isOurs(AirReportLogic.reportFileName), "TempSweepLogic cleans up the AIR report after share")
 
     // Exported IPA deleted: RomFS.img and the shader pack its export left in Exports/<game>/ go with it; a pack shared from the game page stays
     do {

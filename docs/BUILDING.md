@@ -68,7 +68,7 @@ A test whose input (a dump, keys, or an external oracle fixture) is missing **sk
 
 ```bash
 scripts/package-ipa.sh simulator    # dist/iBuilderNX-simulator.app, signed ad hoc, verified
-scripts/package-ipa.sh device       # dist/iBuilderNX-<date>-<time>.ipa and its .sha256, signed ad hoc, verified
+scripts/package-ipa.sh device       # dist/Switch-Play-<date>-<time>.ipa and its .sha256, signed ad hoc, verified
 ```
 
 The device IPA is ad hoc signed; SideStore or AltStore re-sign it with the user's Apple ID. `package-ipa.sh`:
@@ -246,7 +246,7 @@ By hand, the way releases are made since 0.2.2:
 `apps.json` can also be updated from the IPA on disk:
 
 ```bash
-python3 -I scripts/update-source.py --repo <owner>/<repo> --tag v0.1.0 --ipa dist/iBuilderNX-<date>.ipa
+python3 -I scripts/update-source.py --repo AnonyJcy/FluxNX --tag v1.0.0 --ipa dist/release/Switch-Play-1.0.0.ipa
 python3 -I scripts/update-source.py --validate --require-versions
 ```
 

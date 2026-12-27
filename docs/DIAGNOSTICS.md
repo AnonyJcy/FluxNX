@@ -31,7 +31,7 @@ Only where nothing set them already (a test harness, `Documents/env.txt`); `diag
 
 ## Putting a build on a phone that is on the cable
 
-`scripts/usb-install.sh <app folder>` signs a COPY with Xcode's automatic provisioning (bundle id `dev.ibuilder.app.usb`, your team's development certificate, the entitlements already in the executable), installs it with `devicectl` and launches it. It never reads a provisioning profile or a private key. The deliverable `.ipa` stays ad hoc signed for SideStore / AltStore.
+`scripts/usb-install.sh <app folder>` signs a COPY with Xcode's automatic provisioning (bundle id `io.github.anonyjcy.fluxnx.usb`, your team's development certificate, the entitlements already in the executable), installs it with `devicectl` and launches it. It never reads a provisioning profile or a private key. The deliverable `.ipa` stays ad hoc signed for SideStore / AltStore.
 
 ## Before you share a log
 

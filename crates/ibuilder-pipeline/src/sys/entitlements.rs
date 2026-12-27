@@ -156,12 +156,15 @@ pub fn own_entitlements() -> Option<CodeSignature> {
         .clone()
 }
 
+/// The app's default CodeDirectory identifier when there is no installed signature to read.
+pub const DEFAULT_IDENTIFIER: &str = "io.github.anonyjcy.fluxnx";
+
 /// `self_identifier()`: this app's CodeDirectory identifier, or the safe fallback.
 pub fn self_identifier() -> String {
     own_entitlements()
         .map(|s| s.identifier)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "dev.ibuilder.app".to_string())
+        .unwrap_or_else(|| DEFAULT_IDENTIFIER.to_string())
 }
 
 #[cfg(test)]
@@ -270,7 +273,10 @@ mod tests {
     #[test]
     fn this_test_binary_reads_without_panicking() {
         // an ad-hoc signed Rust test binary on macOS/arm64: a signature exists, with no entitlements; elsewhere it may be None
-        let _ = own_entitlements();
-        assert!(!self_identifier().is_empty());
+        if let Some(s) = own_entitlements().filter(|s| !s.identifier.is_empty()) {
+            assert_eq!(self_identifier(), s.identifier);
+        } else {
+            assert_eq!(self_identifier(), "io.github.anonyjcy.fluxnx");
+        }
     }
 }

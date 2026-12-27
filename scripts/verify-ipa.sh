@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# verify-ipa.sh -- what an iBuilderNX artifact must be, checked on the archive or the .app itself.
+# verify-ipa.sh -- check a Switch Play IPA or .app before distribution.
 #
 #   scripts/verify-ipa.sh <ipa|app> [device|simulator]
 #
 # Every line is a claim about the artifact, not about the source tree:
-#   * the bundle carries dev.ibuilder.app and the iBuilderNX display name;
+#   * the app identity, callback and background jobs all belong to Switch Play;
 #   * Documents are visible (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace);
 #   * the Rust core is linked (ibuilder_* symbols in the executable);
 #   * the shader bridge is embedded as an iOS framework with our install name, and is NOT in the
@@ -23,7 +23,7 @@ KIND="${2:-device}"
 # A Light build ships without the shader bridge on purpose: the four bridge claims are then stated,
 # not silently dropped.
 VARIANT="${3:-${VARIANT:-full}}"
-EXPECT_ID="dev.ibuilder.app"
+EXPECT_ID="io.github.anonyjcy.fluxnx"
 EXPECT_NAME="Switch Play"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ibuildernx-verify.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -52,6 +52,21 @@ check "display name is $EXPECT_NAME" \
       "[ \"\$(plutil -extract CFBundleDisplayName raw \"\$PLIST\")\" = '$EXPECT_NAME' ]"
 check "bundle name is $EXPECT_NAME" \
       "[ \"\$(plutil -extract CFBundleName raw \"\$PLIST\")\" = '$EXPECT_NAME' ]"
+if python3 -I - "$PLIST" "$EXPECT_ID" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    info = plistlib.load(f)
+bid = sys.argv[2]
+tasks = {bid + suffix for suffix in ('.build.*', '.prepare.*', '.transfer.*', '.shaderprep')}
+urls = [(entry.get('CFBundleURLName'), entry.get('CFBundleURLSchemes')) for entry in info.get('CFBundleURLTypes', [])]
+if set(info.get('BGTaskSchedulerPermittedIdentifiers', [])) != tasks or urls != [(bid, ['fluxnx'])]:
+    sys.exit('Switch Play callback or background task identifiers do not match its bundle ID')
+PY
+then
+  ok "Switch Play URL scheme and background task identifiers"
+else
+  bad "Switch Play URL scheme and background task identifiers"
+fi
 check "compiled asset catalog exists (Assets.car)" "[ -f \"\$APP/Assets.car\" ]"
 check "no loose AppIcon.icon source bundle" "[ ! -e \"\$APP/AppIcon.icon\" ]"
 check "primary app icon name is AppIcon" \

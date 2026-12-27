@@ -615,7 +615,7 @@ const USAGE_DESCRIPTION_KEYS: [&str; 3] = [
 fn rewrite_usage_descriptions(d: &mut Value, game_name: &str) {
     for k in USAGE_DESCRIPTION_KEYS {
         if let Some(s) = d.get(k).and_then(Value::as_str).map(str::to_string) {
-            d.set(k, Value::String(s.replace("iBuilderNX", game_name)));
+            d.set(k, Value::String(s.replace("Switch Play", game_name)));
         }
     }
 }
@@ -667,7 +667,7 @@ fn player_info_plist(src: &Value, id: &str, name: &str, tid: &str, icons: bool) 
     d
 }
 
-/// Rewrites a localized `*.lproj/InfoPlist.strings` plist so iOS displays the exported game's name instead of `iBuilderNX`.
+/// Rewrites a localized `*.lproj/InfoPlist.strings` plist so iOS displays the exported game's name instead of the app's.
 fn player_info_plist_strings(raw: &[u8], game_name: &str) -> Option<Vec<u8>> {
     let mut d = Value::parse(raw).ok()?;
     if !matches!(d, Value::Dict(_)) {
@@ -1427,7 +1427,7 @@ pub fn plan(req: &Request<'_>) -> Result<Plan> {
                 });
             }
         }
-        warnings.push("export sans les shaders : la bibliothèque de shaders n'est pas dans l'IPA ; l'app exportée a besoin du fichier <identifiant>.shaders.tar fait par iBuilderNX (Fichiers › Sur mon iPhone › cette app) avant de jouer".into());
+        warnings.push("export sans les shaders : la bibliothèque de shaders n'est pas dans l'IPA ; l'app exportée a besoin du fichier <identifiant>.shaders.tar fait par Switch Play (Fichiers › Sur mon iPhone › cette app) avant de jouer".into());
     }
 
     // -- the game's files
@@ -2511,19 +2511,19 @@ mod tests {
     #[test]
     fn player_info_plist_strings_rewrites_name_and_usage_descriptions() {
         let mut src = Value::dict();
-        src.set("CFBundleDisplayName", Value::String("iBuilderNX".into()));
-        src.set("CFBundleName", Value::String("iBuilderNX".into()));
+        src.set("CFBundleDisplayName", Value::String("Switch Play".into()));
+        src.set("CFBundleName", Value::String("Switch Play".into()));
         src.set(
             "NSLocalNetworkUsageDescription",
-            Value::String("iBuilderNX accède au réseau local.".into()),
+            Value::String("Switch Play accède au réseau local.".into()),
         );
         src.set(
             "NSPhotoLibraryAddUsageDescription",
-            Value::String("iBuilderNX enregistre des captures.".into()),
+            Value::String("Switch Play enregistre des captures.".into()),
         );
         src.set(
             "NSBluetoothAlwaysUsageDescription",
-            Value::String("iBuilderNX utilise le Bluetooth.".into()),
+            Value::String("Switch Play utilise le Bluetooth.".into()),
         );
         src.set("OtherKey", Value::String("kept".into()));
 
@@ -2578,7 +2578,7 @@ mod tests {
 
         // Usage description keys are not invented when absent (in either strings or root Info.plist).
         let mut minimal = Value::dict();
-        minimal.set("CFBundleDisplayName", Value::String("iBuilderNX".into()));
+        minimal.set("CFBundleDisplayName", Value::String("Switch Play".into()));
         let minimal_out =
             Value::parse(&player_info_plist_strings(&minimal.to_xml(), "Pikmin").unwrap()).unwrap();
         assert_eq!(

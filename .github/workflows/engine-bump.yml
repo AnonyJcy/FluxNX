@@ -195,7 +195,7 @@ jobs:
           set -euo pipefail
           scripts/package-ipa.sh device
           # shellcheck disable=SC2012
-          ipa="$(ls -t dist/iBuilderNX-[0-9]*.ipa | head -n 1)"
+          ipa="$(ls -t dist/Switch-Play-[0-9]*.ipa | head -n 1)"
           scripts/verify-ipa.sh "$PWD/$ipa" device
           mkdir -p dist/release; cp -f "$ipa" dist/release/
           ( cd dist/release && shasum -a 256 "$(basename "$ipa")" > "$(basename "$ipa").sha256" )
@@ -215,7 +215,7 @@ jobs:
           tag="v$version-$build"
           branch="release/engine-bump-$tag"
           notes="Moteur mis à jour : NX2Apple $NX2APPLE_TAG, nxnative $NXNATIVE_REF, chaîne de shaders inchangée ($SHIPPED_CHAIN). Tests, portes et vérification de l'IPA passés."
-          gh release create "$tag" "$ipa" "$ipa.sha256" --repo "$REPO" --target "$BASE" --title "iBuilderNX $version ($build)" --notes "$notes"
+          gh release create "$tag" "$ipa" "$ipa.sha256" --repo "$REPO" --target "$BASE" --title "Switch Play $version ($build)" --notes "$notes"
           git switch --create "$branch"
           scripts/make-source.sh "$ipa" --repo "$REPO" --tag "$tag" --notes "$notes"
           scripts/make-source.sh --validate

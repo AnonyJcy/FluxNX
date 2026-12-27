@@ -48,7 +48,7 @@ enum DiagnosticLogs {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasPrefix(".") { s.removeFirst() }
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? "iBuilderNX" : s
+        return s.isEmpty ? AppIdentity.appName : s
     }
 
     /// One zip of the staged logs, named « <name> logs.zip » in tmp/ (removed once shared: `ShareSheet`), or nil when there is no log.
@@ -225,7 +225,7 @@ enum AirReportStore {
 
     static func preparePayload(docs: URL = Engine.documents) -> Payload? {
         let (env, games, text) = buildReport(docs: docs)
-        if docs == Engine.documents, let zipURL = DiagnosticLogs.zip(name: "iBuilderNX") {
+        if docs == Engine.documents, let zipURL = DiagnosticLogs.zip(name: AppIdentity.appName) {
             let name = zipURL.lastPathComponent
             return Payload(
                 url: zipURL,

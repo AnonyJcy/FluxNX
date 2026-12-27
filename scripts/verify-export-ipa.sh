@@ -48,7 +48,7 @@ check "Info.plist is readable" "plutil -lint \"\$PLIST\""
 check "IBExportedGame is a title id (is '$TID')" "printf '%s' \"\$TID\" | grep -Eq '^[0-9A-F]{16}\$'"
 check "bundle id is its own: dev.ibuildernx.game.<title id> (is '$BID')" \
       "[ \"\$BID\" = \"dev.ibuildernx.game.\$(printf '%s' \"\$TID\" | tr 'A-F' 'a-f')\" ]"
-check "it is not the app's own bundle id" "[ \"\$BID\" != dev.ibuilder.app ]"
+check "it is not the app's own bundle id" "[ \"\$BID\" != io.github.anonyjcy.fluxnx ]"
 check "the game's name is the display name" "[ -n \"\$(plutil -extract CFBundleDisplayName raw \"\$PLIST\")\" ]"
 check "executable $EXE_NAME exists and is executable" "[ -x \"\$APP/\$EXE_NAME\" ]"
 check "the executable keeps its x bit in the archive" "unzip -Z \"\$IPA\" | grep -E \"^-rwx.* Payload/[^/]+\\.app/\$EXE_NAME\$\""

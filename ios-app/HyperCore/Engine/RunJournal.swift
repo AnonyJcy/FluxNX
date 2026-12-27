@@ -384,7 +384,7 @@ final class BuildSession {
 
     private func acquireAssertion() {
         endAssertion()
-        assertion = UIApplication.shared.beginBackgroundTask(withName: "ibuildernx.build") { [weak self] in
+        assertion = UIApplication.shared.beginBackgroundTask(withName: AppIdentity.bundleID + ".build") { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if BackgroundBuild.shared.isActive {

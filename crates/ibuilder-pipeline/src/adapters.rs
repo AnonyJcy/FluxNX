@@ -550,7 +550,7 @@ pub trait Signer: Send + Sync {
     }
     /// This app's own CodeDirectory identifier (the framework is signed *as this app*, docs/SIGN-IN-APP.md)
     fn identifier(&self) -> String {
-        "dev.ibuilder.app".to_string()
+        crate::sys::entitlements::DEFAULT_IDENTIFIER.to_string()
     }
 }
 

@@ -36,7 +36,7 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<!-- Recipient pre-filled by Réglages › Diagnostics › Envoyer le rapport AIR (the developer's report address; empty = the user chooses). -->
 	<key>IBNXReportEmail</key>
-	<string>citerne-ampere-6y@icloud.com</string>
+	<string></string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- Game Mode (iOS 18): the system gives the game CPU/GPU priority, lowers background work and Bluetooth
@@ -64,7 +64,7 @@
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>
-			<key>UTTypeIdentifier</key><string>dev.ibuildernx.switch-archive</string>
+			<key>UTTypeIdentifier</key><string>io.github.anonyjcy.fluxnx.switch-archive</string>
 			<key>UTTypeDescription</key><string>Nintendo Switch Game Archive</string>
 			<key>UTTypeConformsTo</key>
 			<array><string>public.data</string><string>public.content</string></array>
@@ -90,7 +90,7 @@
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Alternate</string>
 			<key>LSItemContentTypes</key>
-			<array><string>dev.ibuildernx.switch-archive</string></array>
+			<array><string>io.github.anonyjcy.fluxnx.switch-archive</string></array>
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key><string>Shader Pack Archive</string>
@@ -106,10 +106,10 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>dev.ibuilder.app.build.*</string>
-		<string>dev.ibuilder.app.shaderprep</string>
-		<string>dev.ibuilder.app.prepare.*</string>
-		<string>dev.ibuilder.app.transfer.*</string>
+		<string>io.github.anonyjcy.fluxnx.build.*</string>
+		<string>io.github.anonyjcy.fluxnx.shaderprep</string>
+		<string>io.github.anonyjcy.fluxnx.prepare.*</string>
+		<string>io.github.anonyjcy.fluxnx.transfer.*</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -117,10 +117,10 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-			<string>dev.ibuilder.app</string>
+			<string>io.github.anonyjcy.fluxnx</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>ibuildernx</string>
+				<string>fluxnx</string>
 			</array>
 		</dict>
 	</array>

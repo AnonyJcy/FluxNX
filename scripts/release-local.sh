@@ -74,8 +74,8 @@ run scripts/package-ipa.sh device || die "package-ipa.sh"
 if [ "$DRY" = 1 ]; then
   echo "+ verify-ipa.sh, copy to dist/release/, make-source.sh (dry run: stopped here)" >&2; exit 0
 fi
-IPA="$(ls -t "$ROOT"/dist/iBuilderNX-[0-9]*.ipa 2>/dev/null | head -n 1)"
-[ -f "$IPA" ] || die "package-ipa.sh left no dist/iBuilderNX-<date>.ipa"
+IPA="$(ls -t "$ROOT"/dist/Switch-Play-[0-9]*.ipa 2>/dev/null | head -n 1)"
+[ -f "$IPA" ] || die "package-ipa.sh left no dist/Switch-Play-<date>.ipa"
 
 say "5. verify-ipa.sh $(basename "$IPA")"
 scripts/verify-ipa.sh "$IPA" device || die "verify-ipa.sh"

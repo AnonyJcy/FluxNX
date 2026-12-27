@@ -24,7 +24,7 @@ struct SFTPConfig: Codable, Hashable {
 /// The password, or the private key and its passphrase, in the Keychain: this device only, never in the sources file, never in a
 /// log, never in a backup (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
 enum SFTPSecrets {
-    private static let service = "dev.ibuildernx.sftp"
+    private static let service = AppIdentity.bundleID + ".sftp"
 
     private static func query(_ id: String, _ field: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "\(id).\(field)"]

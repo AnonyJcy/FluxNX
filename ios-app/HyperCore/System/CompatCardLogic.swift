@@ -37,7 +37,7 @@ enum CompatCardLogic {
     static func text(_ f: Facts, now: Date = Date()) -> String {
         let df = ISO8601DateFormatter()
         df.formatOptions = [.withFullDate]
-        var out = "iBuilderNX — " + String(localized: "Fiche de jeu") + "\n"
+        var out = AppIdentity.appName + " — " + String(localized: "Fiche de jeu") + "\n"
         out += "\(f.title) [\(f.titleID)]\n"
         out += String(localized: "App \(f.appVersion) · \(f.device) · moteur \(f.engine) · \(df.string(from: now))") + "\n\n"
         out += String(localized: "Mesuré :") + " " + measured(f.session) + "\n"

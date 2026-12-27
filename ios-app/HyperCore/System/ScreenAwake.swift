@@ -37,7 +37,7 @@ final class LongJob {
     init(_ name: String) {
         reason = "\(name)-\(UUID().uuidString)"
         ScreenAwake.hold(reason)
-        task = UIApplication.shared.beginBackgroundTask(withName: "ibuilder.\(name)") { [weak self] in
+        task = UIApplication.shared.beginBackgroundTask(withName: "\(AppIdentity.bundleID).\(name)") { [weak self] in
             MainActor.assumeIsolated { self?.endGrace() }
         }
     }

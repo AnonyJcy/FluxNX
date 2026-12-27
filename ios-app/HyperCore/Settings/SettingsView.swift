@@ -865,7 +865,7 @@ struct SettingsView: View {
         let ios = UIDevice.current.systemVersion
         let model = UIDevice.current.model
         let raw = """
-        --- iBuilderNX diagnostic ---
+        --- \(AppIdentity.appName) diagnostic ---
         app        \(build) build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") (\(buildID))
         device     \(model) · iOS \(ios)
         bundle id  \(s.infoPlistBundleID)

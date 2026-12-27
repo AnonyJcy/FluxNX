@@ -1,26 +1,24 @@
 import Foundation
 
-/// The identifiers of the app's `BGContinuedProcessingTask`s (`BackgroundBuild`, `ShaderPrepBackground`, `BackgroundTransfer`), taken from
-/// Info.plist's `BGTaskSchedulerPermittedIdentifiers` and not computed from the bundle id: SideStore / AltStore install the app under
-/// `dev.ibuilder.app.<TEAMID>` on another person's free account, and do not rewrite that list (`dev.ibuilder.app.build.*`, ...), so
-/// `<bundle id>.build.<n>` was refused by the scheduler there.  The wildcard entry of a family whose prefix is the running bundle id is preferred
-/// (scripts/usb-install.sh adds `<its bundle id>.build.*` and the others to its copy), then the first one declared; the bundle id only when the list
-/// has none.
+/// SideStore / AltStore can append a team ID to the bundle ID without rewriting the scheduler's declarations.
+/// Prefer the running app's own entry (usb-install.sh adds a second set), then the first declared match.
+/// This applies both to continued processing wildcards and to the exact overnight shader task ID.
 enum BackgroundTaskIDs {
-    /// `<prefix>.<family>.` for the family's wildcard entry (`family` is `build`, `prepare` or `transfer`).
-    static func prefix(family: String, permitted: [String], bundleID: String?) -> String {
-        let tail = ".\(family).*"
-        let declared = permitted.filter { $0.hasSuffix(tail) && $0.count > tail.count }.map { String($0.dropLast()) }
-        if let bundleID, let own = declared.first(where: { $0 == bundleID + ".\(family)." }) { return own }
-        if let first = declared.first { return first }
-        return (bundleID ?? "dev.ibuilder.app") + ".\(family)."
+    private static let permittedIDs = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+
+    private static func identifier(suffix: String, permitted: [String], bundleID: String?) -> String {
+        let own = (bundleID ?? AppIdentity.bundleID) + suffix
+        if bundleID != nil, permitted.contains(own) { return own }
+        return permitted.first { $0.hasSuffix(suffix) && $0.count > suffix.count } ?? own
     }
 
-    /// The same, from this app's own Info.plist.
-    static func prefix(family: String) -> String {
-        prefix(family: family,
-               permitted: Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? [],
-               bundleID: Bundle.main.bundleIdentifier)
+    /// `<prefix>.<family>.` for the family's wildcard entry (`family` is `build`, `prepare` or `transfer`).
+    static func prefix(family: String, permitted: [String] = permittedIDs, bundleID: String? = Bundle.main.bundleIdentifier) -> String {
+        String(identifier(suffix: ".\(family).*", permitted: permitted, bundleID: bundleID).dropLast())
+    }
+
+    static func overnight(permitted: [String] = permittedIDs, bundleID: String? = Bundle.main.bundleIdentifier) -> String {
+        identifier(suffix: ".shaderprep", permitted: permitted, bundleID: bundleID)
     }
 }
 

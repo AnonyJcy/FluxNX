@@ -1,20 +1,20 @@
 #!/bin/bash
 # scripts/usb-install.sh -- put a built app (HyperCore.app, from the device IPA) on a phone that is plugged in by cable, signed by Xcode with the Mac's own development account. A TEST AID, never the deliverable.
 #
-# The deliverable (dist/iBuilderNX-*.ipa, scripts/package-ipa.sh device) is ad hoc signed and re-signed by SideStore / FlareStore on the phone. A phone on the cable cannot take that: it wants a development signature and a
+# The deliverable (dist/Switch-Play-*.ipa, scripts/package-ipa.sh device) is ad hoc signed and re-signed by SideStore / FlareStore on the phone. A phone on the cable cannot take that: it wants a development signature and a
 # provisioning profile. This script does what Xcode does for an app, without a project of ours: it wraps a COPY of the built bundle in an .xcarchive and lets `xcodebuild -exportArchive
 # -allowProvisioningUpdates` sign it (the entitlements are the ones already in the executable's signature: increased-memory-limit). Xcode makes, finds and embeds the profile itself: this
 # script never reads, copies or prints a provisioning profile or a certificate's private key.
 #
 #   scripts/usb-install.sh <HyperCore.app> [--device <udid>] [--bundle-id <id>] [--team <TEAMID>] [--no-launch]
 #
-# The copy gets the bundle id dev.ibuilder.app.usb by default: its own data container beside the one SideStore made, and an App ID the Apple account already holds (a free account is
+# The copy gets the bundle id io.github.anonyjcy.fluxnx.usb by default: its own data container beside the one SideStore made, and a separate development App ID (a free account is
 # limited to ten new App IDs a week). The .app given is not changed. Requirements: Xcode signed in with an Apple ID (the team's development certificate is in the login keychain), the phone
 # trusted and in developer mode, `xcrun devicectl list devices` showing it "connected".
 set -uo pipefail
 APP="${1:-}"; shift || true
 [ -d "$APP" ] || { echo "usage: $0 <HyperCore.app> [--device <udid>] [--bundle-id <id>] [--team <TEAMID>] [--no-launch]" >&2; exit 2; }
-DEVICE=""; BUNDLE_ID="dev.ibuilder.app.usb"; TEAM=""; LAUNCH=1
+DEVICE=""; BUNDLE_ID="io.github.anonyjcy.fluxnx.usb"; TEAM=""; LAUNCH=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --device) DEVICE="$2"; shift 2 ;;

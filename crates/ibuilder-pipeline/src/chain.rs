@@ -927,7 +927,7 @@ fn chain_inner(ctx: &mut Ctx) -> ChainReport {
             }
         } else if ctx.export_only {
             // signed ad hoc (no identity on this install): iOS would refuse the dlopen from Documents; the build is for Export as its own app (the installer re-signs it)
-            ctx.log("stage 5 NOT STARTED: the framework is signed ad hoc for export only (no .p12 here): Export it as its own app, or import your .p12 and sign it again to play inside iBuilder");
+            ctx.log("stage 5 NOT STARTED: the framework is signed ad hoc for export only (no .p12 here): Export it as its own app, or import your .p12 and sign it again to play inside Switch Play");
             if ctx.boot_enabled && fs::remove_file(ctx.docs.running()).is_ok() {
                 ctx.log("the chain finished (marker cleared): the run ends here, with no boot");
             }

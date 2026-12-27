@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The identifier the framework is signed with when no app identity applies (the CLI is not the app).
-pub const DEFAULT_IDENTIFIER: &str = "dev.ibuilder.app";
+pub use ibuilder_pipeline::sys::entitlements::DEFAULT_IDENTIFIER;
 
 /// Make rayon's global pool (what `par_iter` uses outside an `install`) one whose workers run at utility QoS on Apple targets, before a build stage uses it. Same thread count as the
 /// default pool. Called only by the build stages' adapters (never by the boot or the live translation), so no game work ever runs on these workers; if some other code already

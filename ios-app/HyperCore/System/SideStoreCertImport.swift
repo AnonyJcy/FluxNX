@@ -58,17 +58,17 @@ final class SideStoreCertImport: ObservableObject {
     @Published var lastMessage = ""
     @Published var lastSuccess = false
 
-    static let callbackScheme = "ibuildernx"
+    static let callbackScheme = "fluxnx"
     static let callbackHost = "sidestore-cert"
 
     /// How long after `openStore()` the store's answer is accepted (the user may have to unlock or confirm there).
     static let pendingRequestLifetime: TimeInterval = 5 * 60
     /// Persisted deadline key so the 5-minute window survives an iOS cold relaunch while the user is in the store.
-    static let pendingRequestDeadlineKey = "dev.ibuilder.sidestore.pendingRequestDeadline"
+    static let pendingRequestDeadlineKey = AppIdentity.bundleID + ".sidestore.pendingRequestDeadline"
     /// The store the pending request was sent to, for the messages (persisted like the deadline).
-    static let pendingStoreKey = "dev.ibuilder.sidestore.pendingStore"
+    static let pendingStoreKey = AppIdentity.bundleID + ".sidestore.pendingStore"
     /// One-time random nonce bound to the outgoing `openStore()` request so another app/page cannot hijack the callback.
-    static let pendingNonceKey = "dev.ibuilder.sidestore.pendingNonce"
+    static let pendingNonceKey = AppIdentity.bundleID + ".sidestore.pendingNonce"
     var pendingNonce: String? { defaults.string(forKey: Self.pendingNonceKey) }
     private let defaults: UserDefaults
     /// Set by `openStore()`, cleared by the first callback that uses it: a callback nobody asked for (another app, a web
@@ -180,7 +180,7 @@ final class SideStoreCertImport: ObservableObject {
         return false
     }
 
-    /// Parses `ibuildernx://sidestore-cert?[nonce=<hex>&]cert=<base64>&pw=<passphrase>`.
+    /// Parses `fluxnx://sidestore-cert?[nonce=<hex>&]cert=<base64>&pw=<passphrase>`.
     static func parseCallbackURL(_ url: URL) -> (p12: Data, passphrase: String, rawPassphrase: String, nonce: String?)? {
         guard url.scheme?.lowercased() == callbackScheme,
               url.host?.lowercased() == callbackHost,
@@ -301,7 +301,7 @@ final class SideStoreCertImport: ObservableObject {
         }
     }
 
-    /// Handles `ibuildernx://sidestore-cert?...` URLs. Returns `true` if the URL was consumed.
+    /// Handles `fluxnx://sidestore-cert?...` URLs. Returns `true` if the URL was consumed.
     @discardableResult
     func handle(url: URL, now: Date = Date()) -> Bool {
         guard url.scheme?.lowercased() == Self.callbackScheme,

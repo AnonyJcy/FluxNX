@@ -1788,7 +1788,7 @@ fn nvn_library(ctx: &mut Ctx, mode: ShaderBuildMode) -> Result<Option<PathBuf>> 
         if !main_nso.exists() {
             // an exported game (« sans les shaders »): it carries the rewritten modules, never the game's original ExeFS the translation reads, so it cannot build its library
             why.push_str(&format!(
-                " (an exported game does not translate its shaders: put {tid}{SHADER_PACK_SUFFIX}, made by iBuilderNX, in this app's Documents)"
+                " (an exported game does not translate its shaders: put {tid}{SHADER_PACK_SUFFIX}, made by Switch Play, in this app's Documents)"
             ));
         }
         ctx.log(&format!("stage 3 shaders: [RED] {why}"));

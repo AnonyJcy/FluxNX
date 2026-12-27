@@ -5,7 +5,7 @@ extension UTType {
     /// One type for every dump: `nsp`, `xci`, `nsz`, `ibz`, `nup`.  The picker is given this and
     /// `public.data`; `.item` is deliberately absent, it also offers folders and confuses "Open" on
     /// iOS 27.
-    static let ibuilderSwitchArchive = UTType(importedAs: "dev.ibuildernx.switch-archive", conformingTo: .data)
+    static let ibuilderSwitchArchive = UTType(importedAs: AppIdentity.archiveType, conformingTo: .data)
 }
 
 /// A living record of what the picker did, shown in Réglages › Diagnostic: a picker that closes

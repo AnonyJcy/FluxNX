@@ -744,7 +744,7 @@ pub fn boot_only(ctx: &mut Ctx) -> i32 {
     }
     // Signed ad hoc for export only (no .p12 at the build): iOS refuses to map such a framework from Documents on a device, so it is never dlopen'd here. Export it, or sign it again.
     if framework_is_export_only(ctx) {
-        ctx.log("boot-only: [RED] the framework was signed ad hoc for export only (no .p12 when it was built): it is not booted here -- Export it as its own app (the installer re-signs it), or import your .p12 and sign it again to play inside iBuilder");
+        ctx.log("boot-only: [RED] the framework was signed ad hoc for export only (no .p12 when it was built): it is not booted here -- Export it as its own app (the installer re-signs it), or import your .p12 and sign it again to play inside Switch Play");
         boot_only_consume(
             ctx,
             "the framework is signed for export only, so it cannot be booted here",

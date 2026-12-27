@@ -2501,7 +2501,7 @@ pub fn ue_shaders_file(d: &[u8], label: &str) -> Res<Vec<Shader>> {
 
 /// Why Oodle data ends the split on the phone: upstream decodes it on the Mac with the game's own `OodleLZ_Decompress` (the host's tool mode, `DM_OODLE_SERVE`), which needs the game's
 /// rewritten modules loaded; the phone's split runs before they are built, signed or loaded, and no Oodle decoder under a licence this repository can take exists
-pub const OODLE_WHY: &str = "Oodle is decoded only by the game's own decoder (OodleLZ_Decompress in main), which upstream runs on the Mac; on the iPhone the split runs before the game's code is loaded, and there is no Oodle decoder under a licence iBuilder can use. Games with Oodle-compressed Unreal shaders: Octopath Traveler 0, FINAL FANTASY RESONANCE, Yoshi and the Mysterious Book, Mario & Luigi: Brothership";
+pub const OODLE_WHY: &str = "Oodle is decoded only by the game's own decoder (OodleLZ_Decompress in main), which upstream runs on the Mac; on the iPhone the split runs before the game's code is loaded, and there is no Oodle decoder under a licence Switch Play can use. Games with Oodle-compressed Unreal shaders: Octopath Traveler 0, FINAL FANTASY RESONANCE, Yoshi and the Mysterious Book, Mario & Luigi: Brothership";
 
 /// `uepak.job` + `finish` in process: the shader libraries of the version's IoStore containers (Unreal Engine 5: FINAL FANTASY RESONANCE), then the shader code archives of every pak of
 /// one version that `pak_shader_sources` routes to extraction, by file name (a later archive of the same name replaces an earlier one, as they are written into one folder), each as

@@ -39,7 +39,7 @@ enum TrustedPublishers {
 
     private struct ListFile: Decodable { let publishers: [Publisher] }
 
-    private static let service = "dev.ibuildernx.engine-publishers"
+    private static let service = AppIdentity.bundleID + ".engine-publishers"
     private static let account = "list"
     private static var memory: String?
     private static let lock = NSLock()

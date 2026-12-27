@@ -1062,7 +1062,7 @@ fn assemble_and_sign(
         && let Some(a) = signer.sign_adhoc(&framework_dir, &exe, &ctx.view())
     {
         ctx.log(&format!(
-            "stage 4b no signing identity here (rc={}: {}): the framework is signed AD HOC instead -- built for export only: Export as its own app works now (the installer re-signs the IPA); to play inside iBuilder, import your .p12 and sign it again",
+            "stage 4b no signing identity here (rc={}: {}): the framework is signed AD HOC instead -- built for export only: Export as its own app works now (the installer re-signs the IPA); to play inside Switch Play, import your .p12 and sign it again",
             r.rc,
             sign_failure_reason(r.rc, &r.err)
         ));

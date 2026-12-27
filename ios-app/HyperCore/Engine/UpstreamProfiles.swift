@@ -10,7 +10,7 @@ import Security
 /// no cache, no credential), no header but `Accept`.
 enum UpstreamProfiles {
     static let defaultsKey = "upstreamProfiles"
-    private static let tokenService = "dev.ibuildernx.upstream-github"
+    private static let tokenService = AppIdentity.bundleID + ".upstream-github"
     private static let tokenAccount = "token"
     private static let tokenLock = NSLock()
     private static var memoryToken: String?

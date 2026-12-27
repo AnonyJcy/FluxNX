@@ -234,13 +234,13 @@ private func testSigningInspector() {
     check(invalidParsed.expiration == nil && invalidParsed.teamID == nil, "parseProvisioningProfile returns nil tuple on junk")
 
     // 3. bundleID(fromEntitlement:) & Status helpers
-    checkEqual(SigningInspector.bundleID(fromEntitlement: "ABCDE12345.dev.ibuilder.app"), "dev.ibuilder.app", "bundleID(fromEntitlement:) drops team prefix")
+    checkEqual(SigningInspector.bundleID(fromEntitlement: "ABCDE12345.\(AppIdentity.bundleID)"), AppIdentity.bundleID, "bundleID(fromEntitlement:) drops team prefix")
     checkEqual(SigningInspector.bundleID(fromEntitlement: "TEAM.*"), "TEAM.*", "bundleID(fromEntitlement:) keeps wildcard")
     check(SigningInspector.bundleID(fromEntitlement: "nodot") == nil, "bundleID(fromEntitlement:) returns nil without dot")
 
     let aligned = SigningInspector.Status(
-        infoPlistBundleID: "dev.ibuilder.app",
-        entitledBundleID: "dev.ibuilder.app",
+        infoPlistBundleID: AppIdentity.bundleID,
+        entitledBundleID: AppIdentity.bundleID,
         teamIdentifier: "TEAM",
         codeDirectoryIdentity: nil,
         hasIncreasedMemoryLimit: true,
@@ -251,7 +251,7 @@ private func testSigningInspector() {
     checkEqual(aligned.increasedMemorySummary, "oui", "increasedMemorySummary true")
 
     let missingEnt = SigningInspector.Status(
-        infoPlistBundleID: "dev.ibuilder.app",
+        infoPlistBundleID: AppIdentity.bundleID,
         entitledBundleID: "other.bundle.id",
         teamIdentifier: "TEAM",
         codeDirectoryIdentity: nil,
@@ -545,11 +545,11 @@ private func testSideStoreCertImport() {
     let req = SideStoreCertImport.requestURL()
     check(req != nil, "requestURL non-nil")
     let reqStr = req?.absoluteString ?? ""
-    check(reqStr.hasPrefix("sidestore://certificate?callback_template="), "requestURL prefix")
+    check(reqStr.hasPrefix("sidestore://certificate?callback_template=fluxnx%3A%2F%2Fsidestore-cert%3F"), "requestURL prefix")
     check(reqStr.contains("%24%28BASE64_CERT%29") && reqStr.contains("%24%28PASSWORD%29"), "requestURL RFC 3986 encoded placeholders")
 
-    check(SideStoreCertImport.requestURL(for: .altStore)?.absoluteString.hasPrefix("altstore-classic://certificate?callback_template=ibuildernx%3A%2F%2F") == true, "requestURL AltStore Classic")
-    check(SideStoreCertImport.requestURL(for: .feather)?.absoluteString.hasPrefix("feather://export-certificate?callback_template=ibuildernx%3A%2F%2F") == true, "requestURL Feather")
+    check(SideStoreCertImport.requestURL(for: .altStore)?.absoluteString.hasPrefix("altstore-classic://certificate?callback_template=fluxnx%3A%2F%2Fsidestore-cert%3F") == true, "requestURL AltStore Classic")
+    check(SideStoreCertImport.requestURL(for: .feather)?.absoluteString.hasPrefix("feather://export-certificate?callback_template=fluxnx%3A%2F%2Fsidestore-cert%3F") == true, "requestURL Feather")
     checkEqual(CertStore.offered { _ in false }, [], "no store found: none is offered, the .p12 is beside it (C2-C-2.11)")
     checkEqual(CertStore.offered { $0 != .sideStore }, [.altStore, .feather], "installed stores are offered")
 
@@ -560,20 +560,20 @@ private func testSideStoreCertImport() {
         .replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
 
-    let cbStd = URL(string: "ibuildernx://sidestore-cert?cert=\(stdB64.replacingOccurrences(of: "+", with: "%2B"))&pw=a%26b%3Dc")!
+    let cbStd = URL(string: "fluxnx://sidestore-cert?cert=\(stdB64.replacingOccurrences(of: "+", with: "%2B"))&pw=a%26b%3Dc")!
     let pStd = SideStoreCertImport.parseCallbackURL(cbStd)
     checkEqual(pStd?.p12, sample, "parseCallbackURL standard base64")
     checkEqual(pStd?.passphrase, "a&b=c", "parseCallbackURL decoded passphrase")
 
-    let cbFrag = URL(string: "ibuildernx://sidestore-cert?cert=\(urlB64NoPad)&pw=p&w=1#frag")!
+    let cbFrag = URL(string: "fluxnx://sidestore-cert?cert=\(urlB64NoPad)&pw=p&w=1#frag")!
     let pFrag = SideStoreCertImport.parseCallbackURL(cbFrag)
     checkEqual(pFrag?.p12, sample, "parseCallbackURL base64url unpadded")
     checkEqual(pFrag?.passphrase, "p&w=1#frag", "parseCallbackURL preserves & = and # fragment in pw")
 
     check(SideStoreCertImport.parseCallbackURL(URL(string: "other://sidestore-cert?cert=\(stdB64)&pw=x")!) == nil, "reject wrong scheme")
-    check(SideStoreCertImport.parseCallbackURL(URL(string: "ibuildernx://wrong-host?cert=\(stdB64)&pw=x")!) == nil, "reject wrong host")
-    check(SideStoreCertImport.parseCallbackURL(URL(string: "ibuildernx://sidestore-cert?foo=bar&pw=x")!) == nil, "reject missing cert=")
-    check(SideStoreCertImport.parseCallbackURL(URL(string: "ibuildernx://sidestore-cert?cert=!!!&pw=x")!) == nil, "reject invalid base64")
+    check(SideStoreCertImport.parseCallbackURL(URL(string: "fluxnx://wrong-host?cert=\(stdB64)&pw=x")!) == nil, "reject wrong host")
+    check(SideStoreCertImport.parseCallbackURL(URL(string: "fluxnx://sidestore-cert?foo=bar&pw=x")!) == nil, "reject missing cert=")
+    check(SideStoreCertImport.parseCallbackURL(URL(string: "fluxnx://sidestore-cert?cert=!!!&pw=x")!) == nil, "reject invalid base64")
 
     // handle(url:) with real PKCS#12 fixture generated by gate-swift-tests.sh
     let p12Path = ProcessInfo.processInfo.environment["TEST_P12_PATH"] ?? ""
@@ -601,7 +601,7 @@ private func testSideStoreCertImport() {
     check(SideStoreCertImport.acceptsCallback(pendingDeadline: t0.addingTimeInterval(60), now: t0), "pending request: callback accepted")
     check(!SideStoreCertImport.acceptsCallback(pendingDeadline: t0.addingTimeInterval(-1), now: t0), "expired request: callback refused")
     TestState.identityStoreRC = 0
-    let unsolicitedURL = URL(string: "ibuildernx://sidestore-cert?cert=\(p12B64Url)&pw=p&w=1#ok")!
+    let unsolicitedURL = URL(string: "fluxnx://sidestore-cert?cert=\(p12B64Url)&pw=p&w=1#ok")!
     check(importer.pendingRequestDeadline == nil, "no request pending at start")
     check(importer.handle(url: unsolicitedURL), "handle consumes an unsolicited callback")
     check(!importer.lastSuccess, "unsolicited valid certificate is refused")
@@ -615,13 +615,13 @@ private func testSideStoreCertImport() {
     checkEqual(TestState.identityStoreCalls, 0, "expired request does not touch the Keychain")
     check(importer.pendingRequestDeadline == nil, "an expired request is cleared")
     importer.openStore()
-    check(!importer.handle(url: URL(string: "ibuildernx://other-host")!), "handle ignores another ibuildernx host")
-    check(importer.pendingRequestDeadline != nil, "another ibuildernx URL does not use up the pending request")
+    check(!importer.handle(url: URL(string: "fluxnx://other-host")!), "handle ignores another fluxnx host")
+    check(importer.pendingRequestDeadline != nil, "another fluxnx URL does not use up the pending request")
 
     // Non-PKCS12 rejected before store call (with valid nonce so it actually reaches PKCS#12 validation)
     importer.openStore()
     let junkNonce = importer.pendingNonce ?? ""
-    let junkURL = URL(string: "ibuildernx://sidestore-cert?nonce=\(junkNonce)&cert=\(urlB64NoPad)&pw=p%26w%3D1%23ok")!
+    let junkURL = URL(string: "fluxnx://sidestore-cert?nonce=\(junkNonce)&cert=\(urlB64NoPad)&pw=p%26w%3D1%23ok")!
     check(importer.handle(url: junkURL), "handle consumes callback URL")
     check(!importer.lastSuccess, "non-PKCS12 fails")
     check(importer.lastMessage.contains("invalide"), "non-PKCS12 reaches PKCS12 validation")
@@ -630,7 +630,7 @@ private func testSideStoreCertImport() {
     // Wrong passphrase rejected before store call (with valid nonce so it actually reaches PKCS#12 validation)
     importer.openStore()
     let wrongPwNonce = importer.pendingNonce ?? ""
-    let wrongPwURL = URL(string: "ibuildernx://sidestore-cert?nonce=\(wrongPwNonce)&cert=\(p12B64Url)&pw=wrongpass")!
+    let wrongPwURL = URL(string: "fluxnx://sidestore-cert?nonce=\(wrongPwNonce)&cert=\(p12B64Url)&pw=wrongpass")!
     check(importer.handle(url: wrongPwURL), "handle consumes wrong-pw URL")
     check(!importer.lastSuccess, "wrong passphrase fails")
     check(importer.lastMessage.contains("invalide"), "wrong passphrase reaches PKCS12 validation")
@@ -640,7 +640,7 @@ private func testSideStoreCertImport() {
     TestState.identityStoreRC = 0
     let makeValidURL: (String?) -> URL = { nonce in
         let n = nonce.map { "nonce=\($0)&" } ?? ""
-        return URL(string: "ibuildernx://sidestore-cert?\(n)cert=\(p12B64Url)&pw=p&w=1#ok")!
+        return URL(string: "fluxnx://sidestore-cert?\(n)cert=\(p12B64Url)&pw=p&w=1#ok")!
     }
     // Missing or wrong nonce is refused AND does NOT burn the pending request (R7-10)
     importer.openStore()
@@ -682,7 +682,7 @@ private func testSideStoreCertImport() {
     checkEqual(identityNotifs, 2, "rc == -1 does not post identityDidChange")
 
     // Cold-launch persistence (5 min window survives process restart) + 1-tap logging without secrets
-    let suiteName = "dev.ibuilder.test.sidestore.\(UUID().uuidString)"
+    let suiteName = "\(AppIdentity.bundleID).test.sidestore.\(UUID().uuidString)"
     let suite = UserDefaults(suiteName: suiteName)!
     defer { suite.removePersistentDomain(forName: suiteName) }
     var logged: [String] = []
@@ -2379,6 +2379,7 @@ func testHostCapabilities() {
     check(HostCapabilities.appDoesPictureFill(exported: set), "capabilities: app fills when the engine lacks the fit")
     check(!HostCapabilities.appDoesPictureFill(exported: nil), "capabilities: no fill by the app on an unexamined engine")
     let text = HostCapabilities.reportText(rows, engine: "intégré", appVersion: "1.0 (1)", device: "iPhone17,1")
+    check(text.hasPrefix("Switch Play — "), "capabilities: report names the app")
     check(text.contains("2/4 fonctions du contrat exportées"), "capabilities: report counts (\(text))")
     check(text.contains("✗ dm_set_opmode [en jeu]") && text.contains("✓ mtl_low_latency_set [en jeu]"), "capabilities: report marks")
     check(!text.lowercased().contains("compatible"), "capabilities: the report never says compatible")
@@ -2441,6 +2442,7 @@ func testDecisionJournalAndCompatCard() {
     check(CompatCardLogic.measured(nil).contains("Aucune"), "card: no session, said")
     for s in [nil, short, long] {
         let t = CompatCardLogic.text(.init(title: "Jeu", titleID: "0100", appVersion: "1.0", device: "iPhone17,1", engine: "intégré", session: s, settings: ["fps": "30"]))
+        check(t.hasPrefix("Switch Play — "), "card: names the app")
         check(!t.lowercased().contains("compatible"), "card: never says compatible")
         check(t.contains("Verdict du joueur") && t.contains("fps = 30"), "card: the player's verdict line and the settings")
     }
@@ -3345,7 +3347,7 @@ private func shaderSyncTempNames() -> [String] {
 
 func testTempSweep() {
     // every temporaryDirectory writer of the app, by the name it writes
-    for n in ["0100ABCD12340000.shaders.tar", "0100ABCD12340000.shaders.tar.part", "iBuilderNX-logs.zip", "Zelda logs.zip",
+    for n in ["0100ABCD12340000.shaders.tar", "0100ABCD12340000.shaders.tar.part", "Switch Play logs.zip", "Zelda logs.zip",
               "logs-1765000000", "ibuildernx-logs-6F1C", "engine-6F1C.ibhost", "nas-host-6F1C.ibhost", "pack-6F1C.ibota",
               "nas-save-6F1C.zip", "upload-6F1C.zip", "upload-save-6F1C.zip", "mod-import-6F1C", "snapshot-6F1C",
               "shader-sync-0100ABCD00000000-6F1C.tar.part"] + shaderSyncTempNames() {
@@ -4360,26 +4362,45 @@ private func testEnvironmentOrderingAndInGameLiveSettings() {
     }
 }
 
-// MARK: - BackgroundTaskIDs (G-1.20)
+// MARK: - App identity and BackgroundTaskIDs (G-1.20)
 
-private func testBackgroundTaskIDs() {
-    let plist = ["dev.ibuilder.app.build.*", "dev.ibuilder.app.shaderprep", "dev.ibuilder.app.prepare.*", "dev.ibuilder.app.transfer.*"]
-    // the owner's unsuffixed install
-    checkEqual(BackgroundTaskIDs.prefix(family: "build", permitted: plist, bundleID: "dev.ibuilder.app"),
-               "dev.ibuilder.app.build.", "unsuffixed bundle id: its own build prefix")
-    // SideStore on another free account suffixes the bundle id with the team id; Info.plist is not rewritten
-    for family in ["build", "prepare", "transfer"] {
-        checkEqual(BackgroundTaskIDs.prefix(family: family, permitted: plist, bundleID: "dev.ibuilder.app.ABCDE12345"),
-                   "dev.ibuilder.app.\(family).", "team-id suffixed bundle id: the declared \(family) prefix, not <bundle id>.\(family).")
+private func testAppIdentity() {
+    let data = Data(hyperCoreSource("HyperCore/Support/Info.plist").utf8)
+    guard let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          let plist = dict["BGTaskSchedulerPermittedIdentifiers"] as? [String] else {
+        check(false, "the app plist and background task declarations are readable")
+        return
     }
-    // usb-install.sh's copy: both entries are permitted, its own is preferred
-    let usb = plist + ["dev.ibuilder.app.usb.build.*", "dev.ibuilder.app.usb.shaderprep", "dev.ibuilder.app.usb.prepare.*", "dev.ibuilder.app.usb.transfer.*"]
-    checkEqual(BackgroundTaskIDs.prefix(family: "transfer", permitted: usb, bundleID: "dev.ibuilder.app.usb"),
-               "dev.ibuilder.app.usb.transfer.", "usb copy: the entry of its own bundle id is preferred")
-    // nothing declared: the bundle id, as before
+    let id = AppIdentity.bundleID
+    checkEqual(id, "io.github.anonyjcy.fluxnx", "independent app bundle ID")
+    check(hyperCoreSource("project.yml").contains("PRODUCT_BUNDLE_IDENTIFIER: \(id)\n"), "project uses the same bundle ID")
+    checkEqual(dict["CFBundleDisplayName"] as? String, AppIdentity.appName, "display name matches shared reports")
+    checkEqual(dict[AirReportLogic.infoPlistEmailKey] as? String, "", "report email has no pre-filled recipient")
+    let urls = dict["CFBundleURLTypes"] as? [[String: Any]]
+    checkEqual(urls?.first?["CFBundleURLName"] as? String, id, "callback belongs to this app")
+    checkEqual(urls?.first?["CFBundleURLSchemes"] as? [String], ["fluxnx"], "only the app's own certificate callback is registered")
+    let types = dict["UTImportedTypeDeclarations"] as? [[String: Any]]
+    let docs = dict["CFBundleDocumentTypes"] as? [[String: Any]]
+    checkEqual(types?.first?["UTTypeIdentifier"] as? String, AppIdentity.archiveType, "archive declaration matches picker")
+    checkEqual(docs?.first?["LSItemContentTypes"] as? [String], [AppIdentity.archiveType], "Files uses the same archive type")
+
+    let families = ["build", "prepare", "transfer"]
+    let suffixes = families.map { ".\($0).*" } + [".shaderprep"]
+    checkEqual(plist.sorted(), suffixes.map { id + $0 }.sorted(), "all task families are declared in Info.plist")
+    // SideStore suffixes the bundle ID only; usb-install.sh also adds a second set of declarations.
+    let usbID = id + ".usb"
+    let usb = plist + suffixes.map { usbID + $0 }
+    for (running, permitted, expected) in [(id, plist, id), (id + ".ABCDE12345", plist, id), (usbID, usb, usbID)] {
+        for family in families {
+            checkEqual(BackgroundTaskIDs.prefix(family: family, permitted: permitted, bundleID: running),
+                       "\(expected).\(family).", "\(running): declared \(family) task prefix")
+        }
+        checkEqual(BackgroundTaskIDs.overnight(permitted: permitted, bundleID: running),
+                   expected + ".shaderprep", "\(running): declared overnight task ID")
+    }
     checkEqual(BackgroundTaskIDs.prefix(family: "build", permitted: [], bundleID: "x.y"), "x.y.build.", "empty list: bundle id + family")
-    checkEqual(BackgroundTaskIDs.prefix(family: "build", permitted: [".build.*"], bundleID: nil), "dev.ibuilder.app.build.",
-               "a bare wildcard is not a prefix")
+    checkEqual(BackgroundTaskIDs.prefix(family: "build", permitted: [".build.*"], bundleID: nil), id + ".build.", "ignore bare wildcard")
+    checkEqual(BackgroundTaskIDs.overnight(permitted: [".shaderprep"], bundleID: nil), id + ".shaderprep", "ignore bare overnight suffix")
 }
 
 // MARK: - Source contracts of UIKit / BackgroundTasks code the test binary cannot compile (G-1.21, G-1.22, G-1.24)
@@ -4407,15 +4428,15 @@ private func testBackgroundBuildLifecycleAndSessionWiring() {
     //    background trip falls back cleanly to BuildSession + auto-resume.
     var fg = BackgroundBuildState()
     fg.begin()
-    fg.submitted(id: "dev.ibuilder.app.build.4")
-    check(fg.started(id: "dev.ibuilder.app.build.4"), "started accepts matching task id")
-    check(!fg.started(id: "dev.ibuilder.app.build.999"), "started ignores mismatched task id")
-    let fgAction = fg.expired(id: "dev.ibuilder.app.build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false)
+    fg.submitted(id: "\(AppIdentity.bundleID).build.4")
+    check(fg.started(id: "\(AppIdentity.bundleID).build.4"), "started accepts matching task id")
+    check(!fg.started(id: "\(AppIdentity.bundleID).build.999"), "started ignores mismatched task id")
+    let fgAction = fg.expired(id: "\(AppIdentity.bundleID).build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false)
     check(fgAction == .continueInForegroundCompleteNow, "foreground expiry continues build without pausing")
     check(!fg.pausedByExpiry, "foreground expiry does not mark pausedByExpiry")
     check(fg.currentTaskID == nil && !fg.taskActive, "foreground expiry clears task id and active state")
     check(fg.buildRunning && fg.needsForegroundObserver, "build remains running after foreground expiry")
-    check(fg.expired(id: "dev.ibuilder.app.build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false) == .ignore,
+    check(fg.expired(id: "\(AppIdentity.bundleID).build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false) == .ignore,
           "duplicate expiry for already-cleared task id is ignored")
 
     // Later background trip after foreground expiry: BuildSession assertion expires -> pause & auto-resume.
@@ -4429,9 +4450,9 @@ private func testBackgroundBuildLifecycleAndSessionWiring() {
     // 2. Background expiry during shaders defers setTaskCompleted until unwind (or deadline) and auto-resumes on return.
     var bg = BackgroundBuildState()
     bg.begin()
-    bg.submitted(id: "dev.ibuilder.app.build.1")
-    _ = bg.started(id: "dev.ibuilder.app.build.1")
-    check(bg.expired(id: "dev.ibuilder.app.build.1", inForeground: false, inShaders: true, stopAlreadyRequested: false)
+    bg.submitted(id: "\(AppIdentity.bundleID).build.1")
+    _ = bg.started(id: "\(AppIdentity.bundleID).build.1")
+    check(bg.expired(id: "\(AppIdentity.bundleID).build.1", inForeground: false, inShaders: true, stopAlreadyRequested: false)
           == .pauseInBackgroundDeferCompletion, "background shader expiry requests pause and defers task completion")
     check(bg.pausedByExpiry && bg.currentTaskID == nil, "pausedByExpiry set and task id cleared")
     check(bg.end(success: false, inForeground: false) == .none, "end in background waits for foreground return")
@@ -4442,18 +4463,18 @@ private func testBackgroundBuildLifecycleAndSessionWiring() {
     // 3. Returning while still unwinding sets autoResumeOnEnd, then end() resumes.
     var unwind = BackgroundBuildState()
     unwind.begin()
-    unwind.submitted(id: "dev.ibuilder.app.build.2")
-    _ = unwind.started(id: "dev.ibuilder.app.build.2")
-    _ = unwind.expired(id: "dev.ibuilder.app.build.2", inForeground: false, inShaders: true, stopAlreadyRequested: false)
+    unwind.submitted(id: "\(AppIdentity.bundleID).build.2")
+    _ = unwind.started(id: "\(AppIdentity.bundleID).build.2")
+    _ = unwind.expired(id: "\(AppIdentity.bundleID).build.2", inForeground: false, inShaders: true, stopAlreadyRequested: false)
     check(unwind.cameBack() == .deferResumeUntilEnd, "cameBack while still unwinding defers resume")
     check(unwind.end(success: false, inForeground: true) == .resumeNow, "end triggers deferred auto-resume")
 
     // 4. User-initiated stop is never hijacked into auto-resume (neither by BGTask nor by BuildSession assertion).
     var userStop = BackgroundBuildState()
     userStop.begin()
-    userStop.submitted(id: "dev.ibuilder.app.build.3")
-    _ = userStop.started(id: "dev.ibuilder.app.build.3")
-    check(userStop.expired(id: "dev.ibuilder.app.build.3", inForeground: false, inShaders: true, stopAlreadyRequested: true)
+    userStop.submitted(id: "\(AppIdentity.bundleID).build.3")
+    _ = userStop.started(id: "\(AppIdentity.bundleID).build.3")
+    check(userStop.expired(id: "\(AppIdentity.bundleID).build.3", inForeground: false, inShaders: true, stopAlreadyRequested: true)
           == .continueUnpausableCompleteNow, "already-stopping build is not marked pausedByExpiry")
     check(!userStop.pausedByExpiry, "user pause does not arm auto-resume on BGTask expiry")
     check(userStop.backgroundAssertionExpired(inForeground: false, stopAlreadyRequested: true) == .ignore,
@@ -4463,8 +4484,8 @@ private func testBackgroundBuildLifecycleAndSessionWiring() {
     // 5. Fallback assertion expiry when submit() failed (no BGContinuedProcessingTask ever started).
     var noTask = BackgroundBuildState()
     noTask.begin()
-    noTask.submitted(id: "dev.ibuilder.app.build.5")
-    noTask.submitFailed(id: "dev.ibuilder.app.build.5")
+    noTask.submitted(id: "\(AppIdentity.bundleID).build.5")
+    noTask.submitFailed(id: "\(AppIdentity.bundleID).build.5")
     check(noTask.currentTaskID == nil, "submitFailed clears pending task id")
     check(noTask.backgroundAssertionExpired(inForeground: false, stopAlreadyRequested: false) == .pauseAndAutoResume,
           "fallback assertion expiry works without BGContinuedProcessingTask")
@@ -4677,15 +4698,15 @@ private func testBackgroundBuildQueueHandoffAndForegroundResubmit() {
     // Bug 2: queue handoff keeps the active BGContinuedProcessingTask alive across Game A -> Game B in background.
     var q = BackgroundBuildState()
     check(q.beginForBuild() == .submitNew, "first queued game submits a new background task")
-    q.submitted(id: "dev.ibuilder.app.build.1", now: 10)
-    check(q.started(id: "dev.ibuilder.app.build.1"), "task starts for game A")
+    q.submitted(id: "\(AppIdentity.bundleID).build.1", now: 10)
+    check(q.started(id: "\(AppIdentity.bundleID).build.1"), "task starts for game A")
     check(!q.releaseQueuedTask(), "releaseQueuedTask is a no-op while a build is still running")
     check(q.end(success: true, inForeground: false, keepTaskForQueue: true) == .handoffToQueue,
           "successful end with queued next game keeps the active task alive for handoff")
-    check(!q.buildRunning && q.taskActive && q.currentTaskID == "dev.ibuilder.app.build.1",
+    check(!q.buildRunning && q.taskActive && q.currentTaskID == "\(AppIdentity.bundleID).build.1",
           "handoff keeps taskActive and currentTaskID while buildRunning is false")
     check(q.beginForBuild() == .reuseActiveTask, "game B reuses the handed-off task instead of submitting in background")
-    check(q.buildRunning && q.taskActive && q.currentTaskID == "dev.ibuilder.app.build.1",
+    check(q.buildRunning && q.taskActive && q.currentTaskID == "\(AppIdentity.bundleID).build.1",
           "game B runs under the same active task id")
     check(q.end(success: true, inForeground: false, keepTaskForQueue: false) == .none,
           "last queued game finishes and completes the task normally")
@@ -4694,8 +4715,8 @@ private func testBackgroundBuildQueueHandoffAndForegroundResubmit() {
     // Handoff released when queue stops or has no next build.
     var qStop = BackgroundBuildState()
     _ = qStop.beginForBuild()
-    qStop.submitted(id: "dev.ibuilder.app.build.2", now: 20)
-    _ = qStop.started(id: "dev.ibuilder.app.build.2")
+    qStop.submitted(id: "\(AppIdentity.bundleID).build.2", now: 20)
+    _ = qStop.started(id: "\(AppIdentity.bundleID).build.2")
     check(qStop.end(success: true, inForeground: false, keepTaskForQueue: true) == .handoffToQueue, "handoff armed")
     check(qStop.releaseQueuedTask(), "releaseQueuedTask releases held task when queue stops")
     check(!qStop.taskActive && qStop.currentTaskID == nil, "held task cleared after releaseQueuedTask")
@@ -4704,10 +4725,10 @@ private func testBackgroundBuildQueueHandoffAndForegroundResubmit() {
     // Expiry during inter-game handoff (buildRunning == false) completes cleanly without arming pausedByExpiry.
     var qExp = BackgroundBuildState()
     _ = qExp.beginForBuild()
-    qExp.submitted(id: "dev.ibuilder.app.build.3", now: 30)
-    _ = qExp.started(id: "dev.ibuilder.app.build.3")
+    qExp.submitted(id: "\(AppIdentity.bundleID).build.3", now: 30)
+    _ = qExp.started(id: "\(AppIdentity.bundleID).build.3")
     _ = qExp.end(success: true, inForeground: false, keepTaskForQueue: true)
-    check(qExp.expired(id: "dev.ibuilder.app.build.3", inForeground: false, inShaders: true, stopAlreadyRequested: false, now: 35)
+    check(qExp.expired(id: "\(AppIdentity.bundleID).build.3", inForeground: false, inShaders: true, stopAlreadyRequested: false, now: 35)
           == .continueUnpausableCompleteNow, "expiry during handoff completes without requesting shader pause")
     check(!qExp.pausedByExpiry && !qExp.needsForegroundResubmit && qExp.currentTaskID == nil,
           "expiry during handoff leaves clean idle state")
@@ -4715,9 +4736,9 @@ private func testBackgroundBuildQueueHandoffAndForegroundResubmit() {
     // Bug 3: foreground expiry arms re-submission while in foreground, rate-limited to at most 1 attempt / 60 s.
     var fg = BackgroundBuildState()
     _ = fg.beginForBuild()
-    fg.submitted(id: "dev.ibuilder.app.build.4", now: 100)
-    _ = fg.started(id: "dev.ibuilder.app.build.4")
-    check(fg.expired(id: "dev.ibuilder.app.build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false, now: 200)
+    fg.submitted(id: "\(AppIdentity.bundleID).build.4", now: 100)
+    _ = fg.started(id: "\(AppIdentity.bundleID).build.4")
+    check(fg.expired(id: "\(AppIdentity.bundleID).build.4", inForeground: true, inShaders: true, stopAlreadyRequested: false, now: 200)
           == .continueInForegroundCompleteNow, "foreground expiry continues build")
     check(fg.needsForegroundResubmit, "foreground expiry arms foreground resubmission")
     check(!fg.shouldResubmitInForeground(inForeground: true, now: 200), "no immediate resubmit at t+0 s")
@@ -4726,13 +4747,13 @@ private func testBackgroundBuildQueueHandoffAndForegroundResubmit() {
     check(fg.shouldResubmitInForeground(inForeground: true, now: 260), "resubmits in foreground after 60 s")
 
     // Failed retry backs off another 60 s; accepted retry stops retrying.
-    fg.submitted(id: "dev.ibuilder.app.build.5", now: 260)
+    fg.submitted(id: "\(AppIdentity.bundleID).build.5", now: 260)
     check(!fg.shouldResubmitInForeground(inForeground: true, now: 320), "no resubmit while request is pending")
-    fg.submitFailed(id: "dev.ibuilder.app.build.5", keepRetrying: true, now: 260)
+    fg.submitFailed(id: "\(AppIdentity.bundleID).build.5", keepRetrying: true, now: 260)
     check(!fg.shouldResubmitInForeground(inForeground: true, now: 319), "failed retry waits another 60 s")
     check(fg.shouldResubmitInForeground(inForeground: true, now: 320), "retries again 60 s after failed attempt")
-    fg.submitted(id: "dev.ibuilder.app.build.6", now: 320)
-    check(fg.started(id: "dev.ibuilder.app.build.6"), "retried task accepted")
+    fg.submitted(id: "\(AppIdentity.bundleID).build.6", now: 320)
+    check(fg.started(id: "\(AppIdentity.bundleID).build.6"), "retried task accepted")
     check(!fg.needsForegroundResubmit && !fg.shouldResubmitInForeground(inForeground: true, now: 500),
           "accepted task clears resubmission flag")
 
@@ -6199,7 +6220,7 @@ enum HyperCoreLogicTests {
         testDecisionJournalAndCompatCard()
         testSessionHistoryComparison()
         testSessionHistoryEdgeCases()
-        testBackgroundTaskIDs()
+        testAppIdentity()
         testBackgroundBuildExpiryCompletesTask()
         testBackgroundBuildLifecycleAndSessionWiring()
         testBuildQueueAfterAnIOSPause()

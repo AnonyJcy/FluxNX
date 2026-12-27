@@ -6,7 +6,7 @@ import Security
 ///
 /// Why it matters: an installer with an **explicit** profile (FlareStore and friends) re-signs the
 /// app so that the `application-identifier` entitlement is `<TEAM>.<bundle id>`, while
-/// `CFBundleIdentifier` stays `dev.ibuilder.app`.  The document picker's remote service compares
+/// `CFBundleIdentifier` stays `io.github.anonyjcy.fluxnx`.  The document picker's remote service compares
 /// the two, and refuses to hand out a sandbox extension when they disagree — the picker closes
 /// without ever calling its delegate.  This type makes that disagreement visible instead of silent.
 enum SigningInspector {

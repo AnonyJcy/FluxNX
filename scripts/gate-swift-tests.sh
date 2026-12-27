@@ -82,6 +82,7 @@ openssl pkcs12 -export \
 BIN="$TMPDIR_SWIFT/hypercore-logic-tests"
 swiftc -O -parse-as-library \
   -o "$BIN" \
+  "$ROOT/ios-app/HyperCore/System/AppIdentity.swift" \
   "$ROOT/ios-app/HyperCore/System/SigningInspector.swift" \
   "$ROOT/ios-app/HyperCore/Library/TouchLayoutLogic.swift" \
   "$ROOT/ios-app/HyperCore/System/SideStoreCertImport.swift" \

@@ -6,7 +6,7 @@ import Foundation
 /// Pure Foundation: compiled directly in `scripts/gate-swift-tests.sh`.
 enum AirReportLogic {
     static let fallbackHeader = "# air_fallback v1"
-    static let reportFileName = "iBuilderNX-air-report.txt"
+    static let reportFileName = AppIdentity.appName + "-air-report.txt"
     static let infoPlistEmailKey = "IBNXReportEmail"
     static let maxFallbackRows = 2000
     static let maxFieldLength = 256
@@ -291,7 +291,7 @@ enum AirReportLogic {
         }
 
         var lines: [String] = []
-        lines.append("# iBuilderNX AIR Report v1")
+        lines.append("# \(AppIdentity.appName) AIR Report v1")
         lines.append("generated_at: \(df.string(from: generatedAt))")
         lines.append("app_version: \(sanitizeField(env.appVersion))")
         lines.append("device: \(sanitizeField(env.deviceModel))")
@@ -379,7 +379,7 @@ enum AirReportLogic {
         let model = sanitizeField(env.deviceModel)
         let ver = sanitizeField(env.appVersion)
         let kind = includesLogs ? "Logs" : "AIR Report"
-        return "iBuilderNX \(kind) — \(model) (\(ver), \(packCount) packs)"
+        return "\(AppIdentity.appName) \(kind) — \(model) (\(ver), \(packCount) packs)"
     }
 
     static func mailBody(env: EnvironmentInfo, games: [GameAirReport], attachmentName: String = reportFileName, includesLogs: Bool = false) -> String {
@@ -393,8 +393,8 @@ enum AirReportLogic {
             shareText = "n/a"
         }
         let header = includesLogs
-            ? "iBuilderNX diagnostic logs and AIR report attached (\(sanitizeField(attachmentName)))."
-            : "iBuilderNX AIR diagnostic report attached (\(sanitizeField(attachmentName)))."
+            ? "\(AppIdentity.appName) diagnostic logs and AIR report attached (\(sanitizeField(attachmentName)))."
+            : "\(AppIdentity.appName) AIR diagnostic report attached (\(sanitizeField(attachmentName)))."
         return """
         \(header)
 

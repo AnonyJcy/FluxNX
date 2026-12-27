@@ -316,7 +316,7 @@ pub fn save(game_dir: &Path, flags: Flags) -> io::Result<()> {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let body = format!(
-        "# iBuilderNX per-game acceleration flags (contracts/hyper_abi.h)\nflags\t{}\n",
+        "# Switch Play per-game acceleration flags (contracts/hyper_abi.h)\nflags\t{}\n",
         flags
     );
     let write_res = (|| -> io::Result<()> {

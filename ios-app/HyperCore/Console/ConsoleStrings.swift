@@ -32,7 +32,7 @@ enum ConsoleStrings {
         }
     }
 
-    static var brandName: String { "Switch Play" }
+    static var brandName: String { AppIdentity.appName }
     static var performanceDetails: String { pick(zh: "游戏详情 · 性能监控", hant: "遊戲詳情 · 效能監控", fr: "Jeu et performances", en: "Game performance") }
     static var nativeFPS: String { pick(zh: "游戏 FPS", hant: "遊戲 FPS", fr: "FPS jeu", en: "Game FPS") }
     static var outputFPS: String { pick(zh: "输出 FPS", hant: "輸出 FPS", fr: "FPS sortie", en: "Output FPS") }

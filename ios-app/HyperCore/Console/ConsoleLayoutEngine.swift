@@ -225,7 +225,7 @@ struct ConsoleCoverFlowLayoutMetrics: Equatable {
 
 @MainActor
 enum ConsoleLayoutLogger {
-    private static let logger = Logger(subsystem: "dev.ibuilder.app", category: "ConsoleLayout")
+    private static let logger = Logger(subsystem: AppIdentity.bundleID, category: "ConsoleLayout")
     private static var lastSignature = ""
 
     static func record(phase: String, metrics: ConsoleCoverFlowLayoutMetrics, itemCount: Int) {

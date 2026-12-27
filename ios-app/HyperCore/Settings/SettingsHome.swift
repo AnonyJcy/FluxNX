@@ -280,7 +280,7 @@ struct SettingsHome: View {
     }
 
     private var aboutBrandCard: some View {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.7"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return GroupCard {
             HStack(spacing: 14) {
@@ -1275,7 +1275,7 @@ struct SettingsHome: View {
         sharingLogs = true
         Task {
             // every log is read, scrubbed (LogRedactor) and zipped: seconds, off the main thread.  nil when there is no log yet (same message as PlayerHome)
-            let url = await Task.detached(priority: .userInitiated) { DiagnosticLogs.zip(name: "iBuilderNX") }.value
+            let url = await Task.detached(priority: .userInitiated) { DiagnosticLogs.zip(name: AppIdentity.appName) }.value
             sharingLogs = false
             if let url { shareURL = url; logsMessage = nil } else { logsMessage = String(localized: "Il n'y a pas encore de log.") }
         }

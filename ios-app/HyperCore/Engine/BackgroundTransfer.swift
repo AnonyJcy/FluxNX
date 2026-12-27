@@ -222,7 +222,7 @@ final class BackgroundTransfer {
             ScreenAwake.hold("transfers")
             if bgTask == .invalid {
                 // the expiration handler runs on the main thread, synchronously: the task is ended right there, before iOS suspends the app
-                bgTask = UIApplication.shared.beginBackgroundTask(withName: "ibuilder.transfer") { [weak self] in
+                bgTask = UIApplication.shared.beginBackgroundTask(withName: AppIdentity.bundleID + ".transfer") { [weak self] in
                     MainActor.assumeIsolated {
                         guard let self, self.bgTask != .invalid else { return }
                         UIApplication.shared.endBackgroundTask(self.bgTask)

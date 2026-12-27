@@ -39,7 +39,9 @@
 | 内存与空间 | 建议至少 6 GB 运行内存。游戏本体以外，还要为着色器和缓存预留空间，构建前可在游戏详情中查看估算。 |
 | 安装方式 | 使用 SideStore、AltStore 或其他能保留 `increased-memory-limit` 权限的签名工具。 |
 
-1. **安装 Switch Play。** 查看 [FluxNX 发行版](https://github.com/AnonyJcy/FluxNX/releases)。如果还没有可下载的 IPA，可按下方的[构建说明](#构建应用)自行打包。仓库沿用的 `apps.json` 指向上游 iBuilder，不能用于更新 Switch Play。
+**从旧版迁移：** 从 1.0.0 起，Switch Play 使用独立的应用 ID `io.github.anonyjcy.fluxnx`。它可以与旧版并存，但不会自动读取旧版的存档、游戏或设置。请先备份存档，在新版确认进度可用后再考虑卸载旧版。
+
+1. **安装 Switch Play。** 查看 [FluxNX 发行版](https://github.com/AnonyJcy/FluxNX/releases)。如果还没有正式版，可按下方的[构建说明](#构建应用)自行打包。测试构建不会加入 SideStore 更新源。
 2. **导入密钥和游戏。** 在设置中导入自己主机的 `prod.keys`，再从「文件」、iCloud 云盘或 NAS（SFTP）选择游戏。支持 NSP、XCI、NSZ 和已解包的游戏目录，也可以添加[更新与 DLC](docs/DLC.md)。
 3. **首次构建。** 在游戏库选中游戏，检查可用空间，点击「开始构建」。多款游戏可以排队处理，构建支持暂停和继续。
 4. **启动游戏。** 构建完成后从游戏库直接启动。可以接手柄，也可以调整触控按键的位置。需要独立安装时，参阅[导出单款游戏 IPA](docs/EXPORT-LIVECONTAINER.md)。
@@ -77,7 +79,7 @@
 <summary><strong>没有 Mac：通过 GitHub Actions 构建</strong></summary>
 
 1. 在有工作流运行权限的仓库打开 **Actions → Build IPA → Run workflow**。没有写入权限时，先 Fork 本仓库并在自己的仓库中启用 Actions。
-2. 选择要构建的分支。`tag` 填写 `v` 加上该分支 [MARKETING_VERSION](ios-app/project.yml) 的值，例如 `v0.2.7`。保持 `publish` **不勾选**。
+2. 选择要构建的分支。`tag` 填写 `v` 加上该分支 [MARKETING_VERSION](ios-app/project.yml) 的值，例如 `v1.0.0`。保持 `publish` **不勾选**。
 3. 构建成功后，在该次运行的 **Artifacts** 中下载 IPA。构建依赖可用的 Xcode 和上游引擎资源；构建产物不等同于正式发行版。
 
 [查看本仓库的 Build IPA 工作流](https://github.com/AnonyJcy/FluxNX/actions/workflows/build-ipa.yml)
