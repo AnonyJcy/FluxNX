@@ -10,7 +10,7 @@ body:
 
         **Never attach or paste `prod.keys`, certificates, provisioning profiles, game files or unredacted logs.**
         This project does not support piracy and will not help with it.
-        For a security problem, do not use this form: see the [security policy](https://github.com/Absenti/iBuilder/security/policy).
+        For a security problem, do not use this form: see the [security policy](https://github.com/AnonyJcy/FluxNX/security/policy).
   - type: input
     id: build
     attributes:
@@ -90,7 +90,7 @@ body:
     attributes:
       label: Diagnostics
       description: |
-        The app keeps a hidden diagnostics folder: [docs/DIAGNOSTICS.md](https://github.com/Absenti/iBuilder/blob/main/docs/DIAGNOSTICS.md) explains how to get it.
+        The app keeps a hidden diagnostics folder: [docs/DIAGNOSTICS.md](https://github.com/AnonyJcy/FluxNX/blob/main/docs/DIAGNOSTICS.md) explains how to get it.
         Attach `gameapp.ui.log` and `gameapp.chain.log` (drag the files here) **after removing personal information** (name, device name, account, file paths you do not want to share).
         Paste only the few relevant lines here if the files are large.
     validations:

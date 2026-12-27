@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report it **privately**, through GitHub's private vulnerability reporting: open the **Security** tab of
-<https://github.com/Absenti/iBuilder>, then
+<https://github.com/AnonyJcy/FluxNX>, then
 **Report a vulnerability**. Do not open a public issue or pull request for a vulnerability, and do not post it in a
 discussion.
 
@@ -25,7 +25,7 @@ certificate, regenerate the keys) first: deleting a comment does not take it bac
 
 ## What is in scope
 
-* **The iBuilderNX app** built from this repository (`ios-app/`, the C shim in `app/`, the shader bridge in
+* **The Switch Play app** built from this repository (`ios-app/`, the C shim in `app/`, the shader bridge in
   `shader-bridge/`): handling of
   imported keys and certificates, file import and export, signing, anything that could leak a secret or write outside
   the app's own storage.

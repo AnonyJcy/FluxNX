@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for the idea. Requests that need game files, keys or firmware to be included in the project, or that make
-        piracy easier, will be declined. For a security problem, see the [security policy](https://github.com/Absenti/iBuilder/security/policy).
+        piracy easier, will be declined. For a security problem, see the [security policy](https://github.com/AnonyJcy/FluxNX/security/policy).
   - type: textarea
     id: problem
     attributes:

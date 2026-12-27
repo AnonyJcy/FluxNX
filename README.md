@@ -1,8 +1,12 @@
-# iBuilderNX
+# FluxNX — Switch Play
+
+FluxNX is the independent development repository for **Switch Play**, based on
+[iBuilderNX by Absenti and contributors](https://github.com/Absenti/iBuilder).
+The app appears on your device as **Switch Play**. The build tools and some documentation retain their upstream names.
 
 **Play your Nintendo Switch games natively on iPhone and iPad — built right on your device, with no JIT and no PC required.**
 
-iBuilderNX converts your own dumps into native ARM64 + Metal 4 games directly on iOS, powered by a Rust core and the [nxnative](https://github.com/seedds/nxnative) / [NX2Apple](https://github.com/LNPANDY/NX2Apple) engine.
+Switch Play converts your own dumps into native ARM64 + Metal 4 games directly on iOS, powered by a Rust core and the [nxnative](https://github.com/seedds/nxnative) / [NX2Apple](https://github.com/LNPANDY/NX2Apple) engine.
 
 <p align="center">
   <img src="docs/screenshots/ipad-library.png" width="520" alt="Library on iPad">
@@ -10,17 +14,15 @@ iBuilderNX converts your own dumps into native ARM64 + Metal 4 games directly on
 </p>
 
 > [!WARNING]
-> **No games, keys or firmware are included or downloaded.** Use iBuilderNX only with games and `prod.keys` dumped from your own console. Personal and educational use only — not affiliated with Nintendo or Apple.
+> **No games, keys or firmware are included or downloaded.** Use Switch Play only with games and `prod.keys` dumped from your own console. Personal and educational use only — not affiliated with Nintendo or Apple.
 
-## Install
+## Get Switch Play
 
-Add this source to **SideStore** or **AltStore** (updates iBuilder 0.1.x in place and keeps your saves and `prod.keys`):
+Check [FluxNX Releases](https://github.com/AnonyJcy/FluxNX/releases) for published builds, or [build from source](#build-from-source).
+The inherited `apps.json` catalogue points to upstream iBuilder releases, **not** Switch Play updates.
 
-```text
-https://raw.githubusercontent.com/Absenti/iBuilder/main/apps.json
-```
-
-Or download the latest `.ipa` directly from [Releases](https://github.com/Absenti/iBuilder/releases).
+`main` is the stable branch. Development builds use `fork-v027` in [Build IPA](https://github.com/AnonyJcy/FluxNX/actions/workflows/build-ipa.yml).
+For an artifact without a public release, leave **publish** unchecked and enter `v` followed by the project's marketing version.
 
 ## Highlights
 
@@ -56,6 +58,6 @@ If the engine archive is not published for this version, build that half yoursel
 ## Credits & License
 
 Built on [nxnative](https://github.com/seedds/nxnative) (MIT), [NX2Apple](https://github.com/LNPANDY/NX2Apple) (MIT), Ryujinx's shader translator, SPIRV-Cross, glslang, zsign, OpenSSL and zstd — see [NOTICE.md](NOTICE.md).  
-iBuilderNX is licensed under the [MIT License](LICENSE). Contributions welcome ([CONTRIBUTING.md](CONTRIBUTING.md)).
+The original iBuilderNX code is © 2026 Absenti, under the [MIT License](LICENSE). Third-party components have their own [notices and licensing caveats](NOTICE.md). Contributions welcome ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 <sub>"Nintendo" and "Switch" are trademarks of Nintendo.</sub>
