@@ -19,8 +19,8 @@ use crate::profile::{
     prune_orphan_derived_table, set_alias_size, set_game_env,
 };
 use crate::settings::{
-    apply_default_language, apply_default_pad_letters, apply_env_files, apply_fps40_generic, apply_game_settings,
-    apply_preset, launcher_stale, write_launcher_settings,
+    apply_default_language, apply_default_pad_letters, apply_env_files, apply_fps40_generic,
+    apply_game_settings, apply_preset, launcher_stale, write_launcher_settings,
 };
 use crate::shaderpack::{set_shader_map, set_shader_pack};
 use crate::shaders::{LiveShaders, ensure_shaders_for_boot};

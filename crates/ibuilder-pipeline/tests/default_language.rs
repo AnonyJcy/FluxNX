@@ -6,7 +6,8 @@ mod common;
 use common::*;
 use ibuilder_pipeline::env::Env;
 use ibuilder_pipeline::settings::{
-    apply_default_language, apply_default_pad_letters, apply_env_files, apply_game_settings, launcher_default_language,
+    apply_default_language, apply_default_pad_letters, apply_env_files, apply_game_settings,
+    launcher_default_language,
 };
 
 const TID: &str = "010095300B6A4000";
@@ -26,10 +27,13 @@ fn switch_play_defaults_only_fill_unset_supported_options() {
     ] {
         let mut fx = Fx::new();
         fx.profile(&format!("title_id\t{TID}\n"));
-        write(fx.p(&format!("games/{TID}/launcher.json")), r#"{"settings":[
+        write(
+            fx.p(&format!("games/{TID}/launcher.json")),
+            r#"{"settings":[
             {"env":"DM_LANG","kind":"choice","default":"en-US","options":[["en-US","English"],["zh-Hant","Traditional"],["zh-Hans","Simplified"]]},
             {"env":"DM_PAD_LETTERS","kind":"toggle","on":"1","off":"0","default":"0"}
-        ]}"#);
+        ]}"#,
+        );
         write(fx.p(&format!("games/{TID}/settings.tsv")), saved);
         apply_game_settings(&fx.ctx);
         apply_default_language(&fx.ctx);

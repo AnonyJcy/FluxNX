@@ -1584,8 +1584,17 @@ private func testCampagne2GeminiFixes() {
     fcheck(ifr.contains("private static let ioLock = NSLock()") && ifr.contains("prodKeysStamp") && ifr.contains("forgetAsked") && ifr.contains("LongJob(\"import-normalize\")"),
            "C2-G-1.25/C-1.7/K.2/G-2.6: ExternalLibrary locked, asked keyed by prod.keys stamp, LongJob on staging")
     fcheck(ifr.contains("Fichier non pris en charge"), "C2-C-1.12: unknown incoming file shows user message")
+    // The picker adopts temporary files first, then delivers the batch after dismissal.
     let pp = readSrc("System/PickerPresenter.swift")
-    fcheck(pp.contains(".shaders.tar") && pp.contains("IncomingFileRouter.shared.handle"), "C2-C-1.6: copy-mode picker routes .shaders.tar to shader pack import")
+    let library = readSrc("Engine/LibraryStore.swift")
+    let packBranch = #"if lower\.hasSuffix\("\.shaders\.tar"\)[^{]*\{[^}]*ready\.append\(adopted\)\s*continue\s*\}\s*let kept = try TemporaryImportCleanup\.keepInGames"#
+    fcheck(pp.range(of: packBranch, options: .regularExpression) != nil && pp.contains("handler?(ready, failures)"),
+           "C2-C-1.6: copied shader packs bypass keepInGames and reach the batch callback")
+    fcheck(library.contains("PickerPresenter.shared.present") && library.contains("IncomingFileRouter.shared.registerPicked(urls, failures: failures)"),
+           "C2-C-1.6: LibraryStore sends the picker batch to the incoming file router")
+    let packRoute = #"if name\.lowercased\(\)\.hasSuffix\("\.shaders\.tar"\)[^{]*\{\s*handle\(url: url, openInPlace: false\)\s*\} else if roots\.contains\(parent\)"#
+    fcheck(ifr.range(of: packRoute, options: .regularExpression) != nil && ifr.contains("importShaderPack(url: url, inInbox: inInbox)"),
+           "C2-C-1.6: registerPicked routes shader packs to import even in a scanned game folder")
     let gf = readSrc("System/GamesFolder.swift")
     fcheck(gf.contains("adoptRootXcz") && gf.contains("hasSuffix(\"-Inbox\")") && gf.contains("LongJob(\"games-prepare\")"),
            "C2-G-1.27a/2.2/2.6: GamesFolder adopts root .xcz, sweeps tmp/*-Inbox, and wraps prepareNext in LongJob")

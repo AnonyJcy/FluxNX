@@ -5112,7 +5112,8 @@ private func testQuitWhileStartingCancelsTheLaunch() {
     check(overlay.contains("else { progress.retry() }"), "the panel follows a failure that goes away")
     let retry = hyperCoreSourceSlice("App/BootOverlay.swift", from: "func retry() {", to: "private func tick()")
     check(retry.contains("failure = nil") && retry.contains("start()"), "the panel starts again without the old failure")
-    check(hyperCoreSourceSlice("App/RootView.swift", from: ".onChange(of: shelf.playing)", to: ".fullScreenCover(").contains("if game != nil { chain.forgetPlayFailure() }"),
+    let playing = hyperCoreSourceSlice("App/RootView.swift", from: ".onChange(of: shelf.playing)", to: ".onChange(")
+    check(playing.contains("if game != nil { chain.forgetPlayFailure() }"),
           "a game screen opens without the last launch's failure")
 }
 
@@ -5726,11 +5727,15 @@ private func testCompanionChoiceReviewBugFixes() {
           && buildRetry.contains("sources.retryFailedCompanions()"),
           "BuildView Transfers « Réessayer » retries the full companion queue when applicable")
 
-    // Bug 2: RootView defers CompanionChoicePresenter while GameSheet is dismissing on iPhone.
-    let rootSheet = hyperCoreSourceSlice("App/RootView.swift", from: ".sheet(item: pad ? .constant(nil) : $shelf.sheet", to: ".sheet(item: $shelf.exporting)")
-    check(rootSheet.contains("onDismiss: { sources.deferCompanionChoice = false }")
-          && rootSheet.contains("sources.deferCompanionChoice = true"),
-          "RootView sets and clears deferCompanionChoice around GameSheet's modal lifecycle")
+    // Both modal presentations share the detail view; the companion dialog must wait for dismissal.
+    let detail = hyperCoreSourceSlice("App/RootView.swift", from: "private func detail(", to: "private func applyRootPresenters(")
+    checkOrder(detail, "GameSheet(item: item)", ".onAppear { sources.deferCompanionChoice = true }",
+               "GameSheet defers companion selection on appearance")
+    let presenters = hyperCoreSourceSlice("App/RootView.swift", from: "private func applyRootPresenters(", to: ".sheet(item: $shelf.exporting)")
+    for modal in ["sheet", "fullScreenCover"] {
+        let pattern = #"\.\#(modal)\(item:[^,]*\$shelf\.sheet[^,]*,\s*onDismiss:\s*\{\s*sources\.deferCompanionChoice = false\s*\}\)\s*\{\s*detail\(\$0\)\s*\}"#
+        check(!regexMatches(pattern, in: presenters).isEmpty, "\(modal) releases companion selection after dismissing the game detail")
+    }
 
     // Bug 5: DLCSheet refreshes live when a downloaded NAS DLC lands.
     let dlcSheetBody = hyperCoreSourceSlice("Library/DLCSheet.swift", from: ".onAppear { reload() }", to: "private func attachedRow(")
@@ -6482,7 +6487,7 @@ enum HyperCoreLogicTests {
         check(load.contains("f[3] == \"rebuild\"") && load.contains("i.rebuild ? \"\\trebuild\""), "a queued rebuild is still one after a relaunch")
         let root = hyperCoreSourceSlice("App/RootView.swift", from: ".onChange(of: queue.items)", to: "library.refresh()")
         check(root.components(separatedBy: "shelf.refreshQueueNotice(queue)").count == 4, "RootView checks the queue's line when the queue changes and when a run ends")
-        let land = hyperCoreSourceSlice("Library/ConsoleLandscapeLibraryView.swift", from: "topConsoleBar(palette: palette)", to: ".onAppear {")
+        let land = hyperCoreSourceSlice("Library/ConsoleLandscapeLibraryView.swift", from: ".overlay(alignment: .top)", to: ".overlay(alignment: .bottom)")
         check(land.contains("ResumeBanner()"), "the landscape library offers to resume a build iOS ended")
     }
 }
@@ -6593,7 +6598,12 @@ private func testRestartedGameAndSessionTitle() {
 private func testStatesAfterAGameABuildOrARefusal() {
     let perf = hyperCoreSource("HyperCore/Engine/PerfLog.swift")
     check(perf.contains("max(SessionHistory.playedSeconds(sessionPoints), presentedSeconds)"), "a game without the NVN counter has its play time")
-    checkOrder(perf, "private func tick() {", "countPresentedSecond()", "counted on the timer, which stops while the app is suspended")
+    let timer = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "Timer(timeInterval: 1, repeats: true)", to: "RunLoop.main.add(")
+    let tick = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "private func tick() {", to: "static func recentSamples(")
+    let publish = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "private func publish() {", to: "private static func processResidentMB(")
+    check(timer.contains("self?.tick()") && tick.contains("publish()"), "the repeating timer publishes frame readings while running")
+    checkOrder(publish, "if presents > lastPresentCount { presentedSeconds += 1 }", "lastPresentCount = presents",
+               "count only intervals with new presents before updating the baseline")
 
     let root = hyperCoreSource("HyperCore/App/RootView.swift")
     let dismiss = hyperCoreSourceSlice("App/RootView.swift", from: "private func dismissPlaying()", to: "private func keepSave(")
