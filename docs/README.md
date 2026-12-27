@@ -1,50 +1,39 @@
-# iBuilderNX documentation
+# FluxNX 技术文档
 
-Start with [ARCHITECTURE.md](ARCHITECTURE.md). Paths are written from the repository root. Some documents are in
-French (marked FR); they are the working notes of the part they describe.
+使用 Switch Play 请先看[快速开始](../README.md#快速开始)和[性能预设](../README.md#性能怎么选)。开发者可以从[架构总览](ARCHITECTURE.md)了解游戏从导入到启动的过程。
 
-## Overview and building
+以下文档保留了上游 iBuilderNX 的英文说明和法语工作记录（标为 FR）。旧版性能数据只代表当时的设备和构建，不能用作当前版本的帧率保证。
 
-* [ARCHITECTURE.md](ARCHITECTURE.md): the chain end to end (stages, crates, the app, the engine host, where data lives on the phone, the exported IPA layout).
-* [APP.md](APP.md): the SwiftUI app: layers, tabs, sources, mods, the build queue.
-* [BUILDING.md](BUILDING.md): what the build needs, gates and tests, the IPA, fonts, the framework id, the shipped and next engine hosts, CI, releases and the SideStore / AltStore source.
-* [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md) (FR): the SideStore source, `scripts/release-local.sh` and the engine-bump workflow.
-* [LOCALIZATION.md](LOCALIZATION.md): the app's nine languages and the localization scripts.
-* [DIAGNOSTICS.md](DIAGNOSTICS.md): the app's hidden diagnostics folder and how to fetch it.
-* Contributor rules: [../CONTRIBUTING.md](../CONTRIBUTING.md). Security: [../SECURITY.md](../SECURITY.md). Licenses: [../NOTICE.md](../NOTICE.md).
+## 应用与构建
 
-## Engine
+| 要做什么 | 从哪里开始 |
+| --- | --- |
+| 打包 Switch Play | [GitHub Actions 与本地打包](../README.md#构建应用) · [构建依赖、测试与引擎配置](BUILDING.md) |
+| 修改界面或翻译 | [SwiftUI、游戏库与构建队列](APP.md) · [本地化流程](LOCALIZATION.md) |
+| 排查问题 | [获取诊断日志](DIAGNOSTICS.md) · [私下报告安全问题](../SECURITY.md) |
+| 了解游戏文件 | [DirectArchive 原地读取](DIRECT-ARCHIVE.md) · [更新与 DLC](DLC.md)（FR） · [导出单款游戏 IPA](EXPORT-LIVECONTAINER.md)（FR） |
+| 提交改动 | [贡献指南](../CONTRIBUTING.md) · [许可证与第三方声明](../NOTICE.md) |
 
-* [ENGINE.md](ENGINE.md): the engine host, `engine-patches/` and `engine-patches-next/`, how the host is rebuilt and tested, the `DM_*` switches.
-* [ENGINE-UPSTREAM-SYNC.md](ENGINE-UPSTREAM-SYNC.md) (FR): moving to a newer nxnative / NX2Apple base.
-* [ENGINE-ACCEL.md](ENGINE-ACCEL.md) (FR): what the engine actually offers for the acceleration flags.
-* [ENGINE-LOOKAHEAD.md](ENGINE-LOOKAHEAD.md) (FR): the MSAA resolve fusion look-ahead, checked against the engine.
-* [HOST-OTA.md](HOST-OTA.md) (FR): signed profile packs and engine host updates (`hc-ota`).
-* [UPSTREAM-PROFILES.md](UPSTREAM-PROFILES.md): profiling a game the app does not bundle from the engine repository's tables.
-* [PERFORMANCE-TUNING.md](PERFORMANCE-TUNING.md) (FR): the per-game performance options and presets.
-* [MEMORYLESS-PROOF.md](MEMORYLESS-PROOF.md) (FR): the on-device protocol that checks the memoryless render path.
+## 引擎与性能
 
-## Shaders
+- [引擎宿主与补丁](ENGINE.md)：两套补丁的关系、重建流程、测试与 `DM_*` 选项。
+- [同步上游引擎](ENGINE-UPSTREAM-SYNC.md)（FR）与[引擎及配置包更新](HOST-OTA.md)（FR）。
+- [获取游戏配置](UPSTREAM-PROFILES.md)与[单款游戏调优](PERFORMANCE-TUNING.md)（FR）。
+- [着色器预备](SHADERS-PREPARE.md)（FR）：启动前编译、缓存复用与验证方法。
 
-* [SHADERS-PREPARE.md](SHADERS-PREPARE.md) (FR): "Prepare shaders": compiling a built game's libraries before playing.
-* [SHADERS-OCARINA.md](SHADERS-OCARINA.md) (FR): the shaders of one heavy game, measured, and the on-device cache.
-* [SHADER-CHAIN-PORT.md](SHADER-CHAIN-PORT.md) (FR): porting stage 3 to the next engine's shader chain.
-* [SHADER-SPLIT-PORT-v153.md](SHADER-SPLIT-PORT-v153.md) (FR): the same for the shader split step.
-* [SHADER-CHAIN-PORT-v154.md](SHADER-CHAIN-PORT-v154.md) (FR) and [SHADER-SPLIT-PORT-v154.md](SHADER-SPLIT-PORT-v154.md) (FR): the move to the v1.5.4 shader chain.
-* [PLAN-ONDEVICE-AIR-COMPILER.md](PLAN-ONDEVICE-AIR-COMPILER.md) (FR): the plan for an on-device `.metallib` compiler (`ibuilder-air`).
+## 代码参考
 
-## Games and export
+[流水线与 C 接口](reference/pipeline.md) · [配置推导与 NUP](reference/profile-and-nup.md) · [NSO 代码重写](reference/rewrite.md) · [着色器拆分](reference/shader-split.md) · [着色器构建](reference/shaders.md) · [汇编、签名与打包](reference/assemble-sign-pack.md) · [模组与金手指](reference/mods.md)
 
-* [DIRECT-ARCHIVE.md](DIRECT-ARCHIVE.md): playing a `.nsp` / `.xci` with its RomFS read in place, not extracted.
-* [DLC.md](DLC.md) (FR): updates and DLC, in the build and in the game.
-* [EXPORT-LIVECONTAINER.md](EXPORT-LIVECONTAINER.md) (FR): exporting a built game as an IPA for LiveContainer or SideStore.
+## 实验记录与配套工具
 
-## Reference (one document per part of the chain)
+下列工具用于复现特定实验，常规打包无需逐个运行。记录中的命令和相对路径以仓库根目录为起点，部分实验另需 Mac 或指定版本的引擎源码。
 
-* [reference/pipeline.md](reference/pipeline.md): chain driver, C ABI, Mac CLI, memory design.
-* [reference/profile-and-nup.md](reference/profile-and-nup.md): profile derivation and the Switch 2 `.nup` container.
-* [reference/rewrite.md](reference/rewrite.md): the NSO module rewriter.
-* [reference/shaders.md](reference/shaders.md): stage 3, split to library.
-* [reference/shader-split.md](reference/shader-split.md): the shader split step.
-* [reference/assemble-sign-pack.md](reference/assemble-sign-pack.md): Mach-O assembler, signer, `.nxgame` packager.
-* [reference/mods.md](reference/mods.md): mods and cheats.
+| 工具目录 | 对应记录（FR） |
+| --- | --- |
+| [metal-oracle](../tools/metal-oracle/) | [Metal 加速选项](ENGINE-ACCEL.md) · [MSAA 解析与合并](ENGINE-LOOKAHEAD.md) · [无后备内存渲染验证](MEMORYLESS-PROOF.md) |
+| [prepare](../tools/prepare/) | [着色器预编译与管线缓存验证](SHADERS-PREPARE.md) |
+| [shaders-ocarina](../tools/shaders-ocarina/) | [单款游戏的着色器与设备端缓存测量](SHADERS-OCARINA.md) |
+| [chain-port](../tools/chain-port/) | [着色器流水线移植](SHADER-CHAIN-PORT.md) · [v1.5.3 拆分](SHADER-SPLIT-PORT-v153.md) · [v1.5.4 流水线](SHADER-CHAIN-PORT-v154.md)与[拆分](SHADER-SPLIT-PORT-v154.md) |
+
+另见[设备端 AIR 编译器设计](PLAN-ONDEVICE-AIR-COMPILER.md)（FR）和[上游发布流程](RELEASE-PIPELINE.md)（FR）。后者描述的是上游 SideStore 更新源与发布工具，**不是 Switch Play 的安装入口**。

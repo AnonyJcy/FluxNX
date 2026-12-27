@@ -68,6 +68,8 @@ flamegraph*.svg
 DerivedData/
 xcuserdata/
 *.xcuserstate
+# ldid scratch file, not the app's actual HyperCore.entitlements.
+/ios-app/HyperCore/Support/.ldid.HyperCore.entitlements
 
 
 # -----------------------------------------------------------------------------
