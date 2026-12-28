@@ -59,6 +59,8 @@ final class GameLifecycle {
 
     private func handle(_ event: GameSceneEvent) {
         guard !Self.quitInProgress else { return }
+        if event == .background { PerfMeter.shared.setBackgrounded(true) }
+        if event == .foreground || event == .active { PerfMeter.shared.setBackgrounded(false) }
         audio.scene(event)
         if event == .active { takeSessionBack() }
         // Before the boot has loaded the host there is no game to tell (`dm_host_probe_boot` is in every host).

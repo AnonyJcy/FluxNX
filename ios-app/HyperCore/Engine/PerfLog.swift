@@ -57,18 +57,21 @@ final class PerfMeter: ObservableObject {
     private var sampleWriteIdx = 0
     private var sampleCount = 0
     private var sources: Set<String> = []
-    private var sampledThrough: UInt64 = 0
-    private var ingestedAhead: Set<UInt64> = []
+    private var gpuSampler = GPUFrameSampler()
+    private var interval = GPUInterval([])
+    private var backgrounded = false
+    private var needsBaseline = false
     private var timer: Timer?
     private var thermalObserver: NSObjectProtocol?
     private(set) var started = false
     private var warned = false
     private var appliedLink120 = false
     private var sessionStart = Date()
-    private var sessionPoints: [SessionPoint] = []
+    private var sessionStats = LiveSessionStats()
+    private var pendingCap: Int?
     /// what the session runs with, taken at its start for the « réglages mesurés » history (`SessionHistory`)
     private var sessionContext: SessionSummary?
-    private(set) var frameRate = FrameRateCounter(startedAt: Date().timeIntervalSinceReferenceDate)
+    private(set) var frameRate = FrameRateCounter(startedAt: ProcessInfo.processInfo.systemUptime)
     private(set) var footprintMB: Int?
     private var ticksSinceSave = 0
     private var lastPlaytimeAccountedSec = 0
@@ -96,8 +99,12 @@ final class PerfMeter: ObservableObject {
         warned = false
         appliedLink120 = false
         sessionStart = Date()
-        sessionPoints.removeAll()
-        frameRate = FrameRateCounter(startedAt: sessionStart.timeIntervalSinceReferenceDate)
+        sessionStats = LiveSessionStats()
+        pendingCap = nil
+        frameRate = FrameRateCounter(startedAt: ProcessInfo.processInfo.systemUptime)
+        interval = GPUInterval([])
+        backgrounded = false
+        needsBaseline = false
         footprintMB = nil
         ticksSinceSave = 0
         lastPlaytimeAccountedSec = 0
@@ -105,7 +112,7 @@ final class PerfMeter: ObservableObject {
         lastPresentCount = 0
         liveFps = nil
         liveFrameMs = []
-        ingestedAhead.removeAll()
+        gpuSampler = GPUFrameSampler()
         DynamicScaleGovernor.shared.configure(gameID: gameID)
         DynamicScaleGovernor.shared.autoTuneAllows40 = gameID.map(GameSettingsFile.autoTuneAllows40) ?? false
         sessionContext = gameID.map(Self.sessionContext(gameID:))
@@ -114,7 +121,6 @@ final class PerfMeter: ObservableObject {
         sampleCount = 0
         sources.removeAll()
         lock.unlock()
-        sampledThrough = 0
         count = 0
         mean = nil
         p95 = nil
@@ -145,26 +151,16 @@ final class PerfMeter: ObservableObject {
     func flushSessionSnapshot(sync: Bool = false) {
         guard let gid = activeGameID else { return }
         // the seconds that drew frames, as the session history: the wall clock counted the hours the app spent suspended
-        let played = max(SessionHistory.playedSeconds(sessionPoints), presentedSeconds)
+        let played = max(sessionStats.playedSeconds, presentedSeconds)
         let delta = played - lastPlaytimeAccountedSec
         if delta > 0 {
             lastPlaytimeAccountedSec = played
             UIPrefs.addPlaytime(delta, for: gid)
         }
-        guard !sessionPoints.isEmpty else { return }
-        let peakThermal = sessionPoints.map(\.thermalRaw).max() ?? thermal.rawValue
-        let peakMem = sessionPoints.map(\.memMB).max() ?? 0
-        let rec = SessionRecord(
-            recordedAt: Date(),
-            avgFps: SessionRecord.averageFps(sessionPoints),
-            avgGpuMs: SessionRecord.averageGpuMs(sessionPoints),
-            peakThermalRaw: peakThermal,
-            peakMemMB: peakMem,
-            points: sessionPoints
-        )
+        guard let rec = sessionStats.snapshot() else { return }
         let docs = Engine.documents
         let summary = sessionSummary(rec)
-        let compatState = CompatRecord.state(points: sessionPoints)
+        let compatState = CompatRecord.state(playedSeconds: sessionStats.playedSeconds)
         let compatSettings = GameSettingsFile.allEffectiveRows(gid)
         let write = {
             CompatRecordStore.record(gid, state: compatState, settings: compatSettings)
@@ -216,8 +212,8 @@ final class PerfMeter: ObservableObject {
         guard var s = sessionContext else { return nil }
         s.startedAt = sessionStart
         // the seconds played, not the wall clock: the shader preparation, the boot and the time in the background are not the settings'
-        s.durationSec = SessionHistory.playedSeconds(rec.points)
-        if SessionHistory.wasPaused(rec.points) { s.paused = true }
+        s.durationSec = sessionStats.playedSeconds
+        if sessionStats.wasPaused { s.paused = true }
         // a row changed during the game (the in-game menu writes settings.tsv): the session ran with two configurations
         if let gid = activeGameID,
            SessionHistory.comparableSettings(Self.settingsSnapshot(gid)) != SessionHistory.comparableSettings(s.settings) {
@@ -238,16 +234,22 @@ final class PerfMeter: ObservableObject {
 
     func stop() {
         guard started else { return }
-        tick()
+        // Only the one-second timer may account for a second. A late present between
+        // the last tick and Quit is not another full second of play.
+        stopTimer()
+        DynamicScaleGovernor.shared.cancelMemoryTrims()
         append(event: "stop")
         flushSessionSnapshot(sync: true)
-        if let session = DynamicScaleGovernor.shared.takeAutoTuneSession(), let gid = activeGameID {
+        // Persist next-launch choices only after the final history/compatibility snapshot.
+        if let session = DynamicScaleGovernor.shared.takeAutoTuneSession(), let gid = activeGameID,
+           sessionStats.playedSeconds > 0, let context = sessionContext, context.changedDuringPlay != true,
+           SessionHistory.comparableSettings(Self.settingsSnapshot(gid)) == SessionHistory.comparableSettings(context.settings) {
+            if let pendingCap { GameSettingsFile.autoTuneWriteCap(gid, pendingCap) }
             GameSettingsFile.autoTuneWriteScale(gid, session)
         }
         started = false
         activeGameID = nil
         DynamicScaleGovernor.shared.stop()
-        stopTimer()
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         thermalObserver = nil
         RunJournal.app("perf : " + summary)
@@ -259,6 +261,21 @@ final class PerfMeter: ObservableObject {
         timer = nil
     }
 
+    func setBackgrounded(_ value: Bool) {
+        guard started, backgrounded != value else { return }
+        backgrounded = value
+        guard !value else { return }
+        needsBaseline = true
+        frameRate = FrameRateCounter(startedAt: ProcessInfo.processInfo.systemUptime)
+        liveFps = nil
+        liveFrameMs = []
+        lock.lock()
+        sampleWriteIdx = 0
+        sampleCount = 0
+        sources.removeAll()
+        lock.unlock()
+    }
+
     // MARK: - Samples
 
     /// `([cb GPUEndTime] - [cb GPUStartTime]) * 1000` for a command buffer this app encoded.  A buffer
@@ -266,28 +283,24 @@ final class PerfMeter: ObservableObject {
     func record(_ cb: MTLCommandBuffer) {
         let start = cb.gpuStartTime, end = cb.gpuEndTime
         guard start > 0, end >= start else { return }
-        ingest((end - start) * 1000, source: "app")
+        lock.lock()
+        ingestLocked((end - start) * 1000)
+        sources.insert("app")
+        lock.unlock()
     }
 
-    private func ingest(_ ms: Double, source: String) {
-        lock.lock()
+    private func ingestLocked(_ ms: Double) {
         samples[sampleWriteIdx] = ms
         sampleWriteIdx = (sampleWriteIdx + 1) % Self.window
         if sampleCount < Self.window {
             sampleCount += 1
         }
-        sources.insert(source)
-        lock.unlock()
     }
 
     /// Reads the engine's own per-frame GPU time for the frames it has not reported yet.
-    private func pump() {
-        guard let gpu = Self.engineSymbol("mtl_gpu_ms", as: (@convention(c) (UInt64) -> Double).self),
-              let frames = Self.engineSymbol("dm_nvn_frame_count", as: (@convention(c) () -> UInt64).self)
-        else { return }
-        let now = frames()
-        guard now > 0 else { return }
-        if !appliedLink120 {
+    private func pump(through now: UInt64) -> [Double] {
+        guard let gpu = Self.engineSymbol("mtl_gpu_ms", as: (@convention(c) (UInt64) -> Double).self) else { return [] }
+        if now > 0 && !appliedLink120 {
             appliedLink120 = true
             if DynamicScaleGovernor.wants120Hz() {
                 Self.engineSymbol("mtl_link_mode_set", as: (@convention(c) (Int32) -> Void).self)?(2)
@@ -298,35 +311,15 @@ final class PerfMeter: ObservableObject {
                 )
             }
         }
-        // The engine fills a frame's GPU time a few frames late (its buffers have completed by then);
-        // a 64-frame window is four times that, so a sample is never lost to the delay.
-        let floor: UInt64 = now > 64 ? now - 64 : 1
-        if floor > sampledThrough + 1 {
-            sampledThrough = floor - 1
-        }
-        ingestedAhead = ingestedAhead.filter { $0 >= floor }
-        for f in floor...now where f > sampledThrough {
-            if ingestedAhead.contains(f) { continue }
-            let ms = gpu(f)
-            if ms >= 0 {
-                ingest(ms, source: "engine")
-                ingestedAhead.insert(f)
-            }
-        }
-        while ingestedAhead.remove(sampledThrough + 1) != nil {
-            sampledThrough += 1
-        }
+        return gpuSampler.poll(through: now) { gpu($0) }
     }
 
     private func tick() {
-        guard started else { return }
-        pump()
+        guard started, !backgrounded else { return }
         publish()
-        // a second that drew nothing has no GPU time of its own: `p95` would be the last frames', repeated
-        DynamicScaleGovernor.shared.step(p95Ms: liveFps == 0 ? nil : p95, thermal: thermal)
-        if let cap = DynamicScaleGovernor.shared.takeAutoTuneCap(), let gid = activeGameID {
-            GameSettingsFile.autoTuneWriteCap(gid, cap)
-        }
+        let activeP95 = (liveFps ?? 0) > 0 ? interval.p95 : nil
+        DynamicScaleGovernor.shared.step(p95Ms: activeP95, thermal: thermal, nativeFPS: frameRate.nativeFPS, measuredFPS: liveFps)
+        if pendingCap == nil { pendingCap = DynamicScaleGovernor.shared.takeAutoTuneCap() }
         append(event: nil)
         ticksSinceSave += 1
         if ticksSinceSave >= 15 {
@@ -348,7 +341,20 @@ final class PerfMeter: ObservableObject {
     }
 
     private func publish() {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let frames = Self.engineSymbol("dm_nvn_frame_count", as: (@convention(c) () -> UInt64).self)?()
+        let presents = Self.engineSymbol("mtl_present_count", as: (@convention(c) () -> UInt64).self)?()
+        if needsBaseline {
+            gpuSampler.resume(at: frames ?? 0)
+            frameRate = FrameRateCounter(startedAt: uptime, nvnFrames: frames ?? 0, presents: presents ?? 0)
+            lastPresentCount = presents ?? 0
+            needsBaseline = false
+        }
+        let fresh = frames.map { pump(through: $0) } ?? []
+        interval = GPUInterval(fresh)
         lock.lock()
+        for ms in fresh { ingestLocked(ms) }
+        if !fresh.isEmpty { sources.insert("engine") }
         let values = Array(samples.prefix(sampleCount))
         let recent = Self.recentSamples(buffer: samples, count: sampleCount, writeIdx: sampleWriteIdx, limit: 30)
         let names = sources
@@ -371,16 +377,14 @@ final class PerfMeter: ObservableObject {
         let now = Date()
         let memory = Self.processResidentMB()
         footprintMB = memory > 0 ? memory : nil
-        let presents = Self.engineSymbol("mtl_present_count", as: (@convention(c) () -> UInt64).self)?()
         if let presents {
             if presents > lastPresentCount { presentedSeconds += 1 }
             lastPresentCount = presents
         }
         // A point is a measured frame rate.  The game's first reading only sets the base, and a reading too close to the last one (`stop`)
         // adds nothing: guessing from the GPU time there gave a frozen game its only « fps ».
-        let frames = Self.engineSymbol("dm_nvn_frame_count", as: (@convention(c) () -> UInt64).self)?()
         if frames != nil || presents != nil {
-            let fps = frameRate.reading(nvnFrames: frames ?? 0, presents: presents ?? 0, at: now.timeIntervalSinceReferenceDate)
+            let fps = frameRate.reading(nvnFrames: frames ?? 0, presents: presents ?? 0, at: uptime)
             liveFps = fps
             guard fps != nil else { return }
         } else if !names.contains("engine"), let mean, mean > 0 {
@@ -390,10 +394,10 @@ final class PerfMeter: ObservableObject {
             return
         }
         let elapsed = max(0, Int(now.timeIntervalSince(sessionStart).rounded()))
-        sessionPoints.append(SessionPoint(
+        sessionStats.append(SessionPoint(
             tSec: elapsed,
             fps: liveFps ?? 0,
-            gpuMs: mean,
+            gpuMs: names.contains("engine") ? interval.mean : mean,
             thermalRaw: thermal.rawValue,
             memMB: memory
         ))
@@ -485,7 +489,10 @@ final class PerfMeter: ObservableObject {
 
     private func append(event: String?) {
         let now = Date()
-        let frame = sampledThrough
+        let frame = gpuSampler.sampledThrough
+        let missed = gpuSampler.missed
+        let gpu = interval
+        let rates = frameRate
         let meanVal = mean
         let p95Val = p95
         let countVal = count
@@ -498,6 +505,7 @@ final class PerfMeter: ObservableObject {
             var row: [String: Any] = [
                 "t": Self.isoFormatter.string(from: now),
                 "frame": frame,
+                "gpu_frames_missed": missed,
                 "gpu_ms_mean": meanVal.map { ($0 * 1000).rounded() / 1000 } ?? NSNull(),
                 "gpu_ms_p95": p95Val.map { ($0 * 1000).rounded() / 1000 } ?? NSNull(),
                 "gpu_ms_n": countVal,
@@ -505,7 +513,17 @@ final class PerfMeter: ObservableObject {
                 "thermal": thermalVal,
                 "metalFX": metalFXVal,
             ]
-            if let event { row["event"] = event }
+            if let event {
+                row["event"] = event
+            } else {
+                row["native_fps"] = rates.nativeFPS
+                row["output_fps"] = rates.outputFPS
+                row["gpu_interval_n"] = gpu.count
+                row["gpu_interval_p95_ms"] = gpu.p95
+                row["gpu_interval_p99_ms"] = gpu.p99
+                row["gpu_interval_over_50ms"] = gpu.over50
+                row["gpu_interval_over_100ms"] = gpu.over100
+            }
             if let warnVal { row["warn"] = warnVal }
             guard JSONSerialization.isValidJSONObject(row),
                   let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),

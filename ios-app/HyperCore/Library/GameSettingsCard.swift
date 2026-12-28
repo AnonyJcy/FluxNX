@@ -171,23 +171,25 @@ enum GameSettingsFile {
     /// « Auto » may choose 40: the build's own 40, or a 120 Hz screen and a game that presents at the display's rate (the generic 40's condition).
     static func autoTuneAllows40(_ id: String) -> Bool { natively40(id) || (screenIs120Hz && presentsAtDisplayRate(id)) }
 
-    /// « Auto »: the cap chosen from the first ~60 s, written for the next launch (the engine has no live cap switch).
+    /// « Auto »: the cap for the next launch. Recheck consent after the final session snapshot.
     static func autoTuneWriteCap(_ id: String, _ cap: Int) {
         let v = String(cap)
-        guard accepts(key: "fps", value: v), value(id, "fps") != v else { return }
-        set(id, "fps", v)
-        RunJournal.app("auto : cadence \(v) i/s au prochain lancement (p95 GPU des 60 premières secondes)")
+        guard effective(id, "auto_tune")?.value == "1", accepts(key: "fps", value: v),
+              value(id, "fps") != v, set(id, "fps", v) else { return }
+        RunJournal.app("auto : cadence \(v) i/s au prochain lancement (p95 GPU et cadence native sur 60 relevés)")
     }
 
     /// « Auto »: the session's heat moves the 3D size one notch for the next launch, only where the build honours the render scale.
     static func autoTuneWriteScale(_ id: String, _ session: AutoTuneLogic.Session) {
+        guard effective(id, "auto_tune")?.value == "1" else { return }
         let honoured = honoursRenderScale(id) == true
         // the size the game runs at now: the explicit row, else the profile's or the upscaler mode's (review C-4: a Turbo FPS 0.5 read as 100 % stepped « down » to 0.75)
         let current = effectiveRenderScale(id)
         guard let next = AutoTuneLogic.scaleDecision(current: current, thermalPeak: session.thermalPeak,
                                                      nominalSeconds: session.nominalSeconds, honoured: honoured) else { return }
         let v = AutoTuneLogic.scaleRowValue(next)
-        if v == "auto" { remove(id, keys: ["render_scale"]) } else { set(id, "render_scale", v) }
+        let saved = v == "auto" ? remove(id, keys: ["render_scale"]) : set(id, "render_scale", v)
+        guard saved else { return }
         RunJournal.app("auto : taille 3D \(v) au prochain lancement (pic thermique \(session.thermalPeak), \(session.nominalSeconds) s au frais)")
     }
 

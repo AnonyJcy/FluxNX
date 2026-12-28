@@ -1,5 +1,28 @@
 import Foundation
 
+/// Shared by the two refill workers under their cursor lock. A waiting worker owns
+/// no entry: skip, a second service interruption, or a pressure change can intervene.
+struct BootRefillSchedule {
+    enum Action: Equatable { case compile(Int), wait(TimeInterval), finish }
+    private var next = 0
+    private var resumeAt: TimeInterval = 0
+
+    mutating func serviceInterrupted(at now: TimeInterval) {
+        resumeAt = max(resumeAt, now + 2)
+    }
+
+    mutating func claim(total: Int, worker: Int, now: TimeInterval, thermal: Int, available: Int) -> Action {
+        guard next < total else { return .finish }
+        if now < resumeAt { return .wait(min(0.05, resumeAt - now)) }
+        // The first worker always makes progress. Zero means no usable memory reading.
+        if worker != 0 && (thermal >= 2 || (available > 0 && available < 900 * 1024 * 1024)) {
+            return .wait(0.05)
+        }
+        defer { next += 1 }
+        return .compile(next)
+    }
+}
+
 /// What a « Préparer les shaders » run covers.
 enum ShaderPrepScope: String, Equatable {
     case start, all
@@ -161,6 +184,11 @@ struct GpuArchiveStatus: Equatable {
 enum GpuArchivePrepLogic {
     static let markerFileName = "gpu_archive_precompile.flag"
 
+    private static func hasMarker(_ gameDir: URL) -> Bool {
+        let url = gameDir.appendingPathComponent(markerFileName)
+        return (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }
+
     /// The Metal 4 archive's folder beside `pso_user.tsv` (`nvn_mtl.m`): `<seq>-<pipelines>.mtl4a` and `p<seq>.mtl4a`, an index beside each (`.keys`), what was prebuilt.
     static let metal4Folder = "pso_archive"
 
@@ -176,6 +204,23 @@ enum GpuArchivePrepLogic {
 
     private static func isArchivePayload(_ name: String) -> Bool {
         (name.hasPrefix("pipelines-") || name.hasPrefix("layer-pipelines-")) && name.hasSuffix(".mtlarchive")
+    }
+
+    /// Legacy hosts write either the OS string alone or that string plus a parenthesized build.
+    /// Never infer incompatibility from an absent, oversized or contradictory header.
+    private static func legacyHeader(_ payload: URL, currentOS: String) -> (count: Int, stale: Bool) {
+        guard let file = try? FileHandle(forReadingFrom: payload.appendingPathExtension("hdr")) else { return (0, false) }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 16 * 1024 + 1), data.count <= 16 * 1024,
+              let header = String(data: data, encoding: .utf8) else { return (0, false) }
+        var count = 0
+        var versions: [String] = []
+        for line in header.split(whereSeparator: { $0.isNewline }) {
+            if line.hasPrefix("pipelines="), let n = Int(line.dropFirst(10)) { count = max(0, n) }
+            if line.hasPrefix("os=") { versions.append(String(line.dropFirst(3))) }
+        }
+        guard !currentOS.isEmpty, versions.count == 1, let os = versions.first, !os.isEmpty else { return (count, false) }
+        return (count, os != currentOS && !os.hasPrefix(currentOS + " ("))
     }
 
     private static func isArchiveArtifact(_ name: String) -> Bool {
@@ -221,7 +266,7 @@ enum GpuArchivePrepLogic {
     ) -> GpuArchiveStatus {
         let fm = FileManager.default
         var status = GpuArchiveStatus()
-        status.armed = fm.fileExists(atPath: gameDir.appendingPathComponent(markerFileName).path)
+        status.armed = hasMarker(gameDir)
         let userURL = gameDir.appendingPathComponent("pso_user.tsv")
         do {
             let list = try userList(at: userURL)
@@ -265,25 +310,9 @@ enum GpuArchivePrepLogic {
 
         for (name, size) in archives(in: gameDir, matching: isArchivePayload) {
             if Task.isCancelled { return status }
-            var count = 0
-
-            let hdrURL = gameDir.appendingPathComponent(name + ".hdr")
-            if let file = try? FileHandle(forReadingFrom: hdrURL) {
-                defer { try? file.close() }
-                let data = try? file.read(upToCount: 16 * 1024 + 1)
-                let hdr = data.flatMap { $0.count <= 16 * 1024 ? String(data: $0, encoding: .utf8) : nil } ?? ""
-                for line in hdr.split(separator: "\n") {
-                    if line.hasPrefix("pipelines="), let n = Int(line.dropFirst(10)) {
-                        count = max(0, n)
-                    } else if line.hasPrefix("os=") {
-                        let osVal = String(line.dropFirst(3))
-                        if !currentOS.isEmpty && !osVal.hasPrefix(currentOS) {
-                            status.staleOS = true
-                        }
-                    }
-                }
-            }
-            status.recordArchive(size: size, pipelines: count)
+            let header = legacyHeader(gameDir.appendingPathComponent(name), currentOS: currentOS)
+            if header.stale { status.staleOS = true }
+            status.recordArchive(size: size, pipelines: header.count)
         }
         let metal4 = gameDir.appendingPathComponent(metal4Folder, isDirectory: true)
         for (name, size) in archives(in: metal4, matching: { $0.hasSuffix(".mtl4a") }) {
@@ -315,20 +344,38 @@ enum GpuArchivePrepLogic {
 
     /// Arms a one-shot full GPU archive pre-compile for the next launch of this game.
     @discardableResult
-    static func armPrecompile(gameDir: URL, clearExisting: Bool = false) -> Bool {
-        if clearExisting { clearArchives(gameDir: gameDir, metal4: false) }
+    static func armPrecompile(gameDir: URL, clearExisting: Bool = false,
+                              currentOS: String = ProcessInfo.processInfo.operatingSystemVersionString) -> Bool {
         let marker = gameDir.appendingPathComponent(markerFileName)
         do {
             try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
             try "1\n".write(to: marker, atomically: true, encoding: .utf8)
-            return true
         } catch {
             return false
         }
+        // A stale render archive says nothing about compute, GL/VK, Metal 4 or the learned tail.
+        // Recheck each file after arming; a failed marker write must leave all caches intact.
+        let fm = FileManager.default
+        if clearExisting, let entries = try? fm.contentsOfDirectory(atPath: gameDir.path) {
+            for name in entries where isArchivePayload(name) {
+                let payload = gameDir.appendingPathComponent(name)
+                guard (try? payload.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                      legacyHeader(payload, currentOS: currentOS).stale,
+                      (try? fm.removeItem(at: payload)) != nil else { continue }
+                for ext in ["hdr", "fail", "tmp"] {
+                    let sidecar = payload.appendingPathExtension(ext)
+                    if (try? sidecar.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                        try? fm.removeItem(at: sidecar)
+                    }
+                }
+            }
+        }
+        return true
     }
 
     /// Cancels a previously armed one-shot GPU archive pre-compile.
     static func cancelPrecompile(gameDir: URL) {
+        guard hasMarker(gameDir) else { return }
         try? FileManager.default.removeItem(at: gameDir.appendingPathComponent(markerFileName))
     }
 
@@ -341,7 +388,7 @@ enum GpuArchivePrepLogic {
 
     /// The same overrides, the marker left in place: a launch that can still be refused removes it (`cancelPrecompile`) once it is sure to boot.
     static func armedPrecompile(gameDir: URL) -> [(String, String)] {
-        guard FileManager.default.fileExists(atPath: gameDir.appendingPathComponent(markerFileName).path) else { return [] }
+        guard hasMarker(gameDir) else { return [] }
         return [
             ("DM_PSO_PREPARE_PERCENT", "100"),
             ("DM_PSO_USER_FIRST", "1"),

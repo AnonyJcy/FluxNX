@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 
 /// « Vérification des shaders du démarrage… »: just before « Jouer » hands over to the engine, the libraries its boot head needs are compiled again, in this process, with the same compile
@@ -158,21 +159,18 @@ final class BootRefill: ObservableObject {
     /// The state the two compile threads share.
     private final class Cursor: @unchecked Sendable {
         let lock = NSLock()
-        var next = 0
+        var schedule = BootRefillSchedule()
         var done = 0
-        /// when the compiler service died, nobody compiles before this
-        var pauseUntil = Date.distantPast
     }
-
-    /// The seconds the compile waits after the compiler service died (the core waits the same in a run: `SERVICE_RESTART_PAUSE_MS`).
-    nonisolated static let servicePause: TimeInterval = 2
 
     nonisolated static func read(_ e: Entry) -> Data? {
         guard let h = FileHandle(forReadingAtPath: e.path) else { return nil }
         defer { try? h.close() }
         if let off = e.offset {
+            guard let size = Int(exactly: e.size), size > 0 else { return nil }
             do { try h.seek(toOffset: off) } catch { return nil }
-            return try? h.read(upToCount: Int(e.size))
+            guard let data = try? h.read(upToCount: size), data.count == size else { return nil }
+            return data
         }
         return try? h.readToEnd()
     }
@@ -182,33 +180,30 @@ final class BootRefill: ObservableObject {
     nonisolated private static func compile(_ entries: [Entry], sizeLevel: Bool, flag: Flag, progress: @escaping @Sendable (Int) -> Void, finished: @escaping @Sendable () -> Void) {
         let cursor = Cursor()
         let group = DispatchGroup()
-        let workers = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? 1 : 2
-        for _ in 0..<workers {
+        for worker in 0..<min(2, entries.count) {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
                 while !flag.isSet {
+                    let thermal = worker == 0 ? 0 : ProcessInfo.processInfo.thermalState.rawValue
+                    let available = worker == 0 ? 0 : Int(clamping: os_proc_available_memory())
                     cursor.lock.lock()
-                    let i = cursor.next
-                    cursor.next += 1
-                    let wait = cursor.pauseUntil.timeIntervalSinceNow
+                    let action = cursor.schedule.claim(total: entries.count, worker: worker,
+                        now: ProcessInfo.processInfo.systemUptime, thermal: thermal, available: available)
                     cursor.lock.unlock()
-                    if i >= entries.count { return }
-                    if wait > 0 {
-                        let deadline = Date(timeIntervalSinceNow: wait)
-                        while !flag.isSet {
-                            let rem = deadline.timeIntervalSinceNow
-                            if rem <= 0 { break }
-                            Thread.sleep(forTimeInterval: min(0.05, rem))
-                        }
+                    let i: Int
+                    switch action {
+                    case .finish: return
+                    case .wait(let delay): Thread.sleep(forTimeInterval: delay); continue
+                    case .compile(let index): i = index
                     }
                     if flag.isSet { return }
                     let e = entries[i]
-                    if let data = read(e) {
+                    if let data = read(e), !flag.isSet {
                         let r = ShaderPrepCompile.compile(name: e.name, source: data, sizeLevel: sizeLevel)
                         if let err = r.error, ShaderPrepCompile.isServiceDeath(err) {
                             cursor.lock.lock()
-                            cursor.pauseUntil = max(cursor.pauseUntil, Date(timeIntervalSinceNow: servicePause))
+                            cursor.schedule.serviceInterrupted(at: ProcessInfo.processInfo.systemUptime)
                             cursor.lock.unlock()
                         }
                     }

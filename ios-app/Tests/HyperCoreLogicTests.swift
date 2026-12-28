@@ -11,6 +11,8 @@ private enum TestState {
     static var warmPauseCalls: [Int32] = []
     static var trimCalls: [Int32] = []
     static var gfxMemTrimCalls = 0
+    static var cacheTrimHook: (() -> Void)?
+    static var gfxTrimHook: (() -> Void)?
     static var availableMemoryBytes: Int = 1_500 * 1024 * 1024
     static var physicalMemoryBytes: UInt64 = 8 * 1024 * 1024 * 1024
     static var identityStoreRC: Int32 = 0
@@ -35,7 +37,9 @@ func test_mtl_warm_pause(_ on: Int32) {
 func test_dm_gfx_memtrim() {
     TestState.lock.lock()
     TestState.gfxMemTrimCalls += 1
+    let hook = TestState.gfxTrimHook
     TestState.lock.unlock()
+    hook?()
 }
 
 @_cdecl("test_dm_amiibo_scan")
@@ -147,7 +151,9 @@ func nxpocket_p12_certificate(
 func ibuilder_direct_trim_cache(_ targetMB: Int32) -> Int32 {
     TestState.lock.lock()
     TestState.trimCalls.append(targetMB)
+    let hook = TestState.cacheTrimHook
     TestState.lock.unlock()
+    hook?()
     return 0
 }
 
@@ -926,8 +932,15 @@ private func testDynamicScaleGovernor() {
     gov.configure(gameID: "0100000000010000")
     resetTrim()
     TestState.availableMemoryBytes = 500 * 1024 * 1024
-    gov.step(p95Ms: 10.0, thermal: .fair)
+    TestState.warmPauseCalls = []
+    gov.step(p95Ms: 10.0, thermal: .nominal)
     waitForAsyncTrim()
+    checkEqual(gov.stage, .nominal, "memory pressure does not fake a thermal transition")
+    checkEqual(TestState.warmPauseCalls, [1], "memory alone pauses background compilation")
+    checkEqual(snapshotTrim().0, [32], "pressure is detected without a stage change")
+    gov.step(p95Ms: 10.0, thermal: .fair)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    checkEqual(TestState.warmPauseCalls, [1], "a second pause reason does not duplicate the host call")
     checkEqual(snapshotTrim().0, [32], "8 GB: 0 < avail < 900 MiB calls trim(32) async")
     checkEqual(snapshotTrim().1, 1, "8 GB: 0 < avail < 900 MiB calls dm_gfx_memtrim() async")
 
@@ -946,6 +959,50 @@ private func testDynamicScaleGovernor() {
     checkEqual(snapshotTrim().0, [32], "torn down after queueing: the Rust cache trim still runs")
     checkEqual(snapshotTrim().1, 0, "torn down after queueing: dm_gfx_memtrim is not called")
     TestState.hostTornDown = false
+
+    // Hold each half independently. Deadlines are only fail-safes; worker entry
+    // and the quit fence, not a guessed sleep, order the cancellation tests.
+    for inGPU in [false, true] {
+        gov.stop()
+        gov.configure(gameID: "0100000000010000")
+        resetTrim()
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let drained = DispatchSemaphore(value: 0)
+        let hook: () -> Void = {
+            entered.signal()
+            _ = release.wait(timeout: .now() + 3)
+        }
+        TestState.lock.withLock {
+            TestState.cacheTrimHook = inGPU ? nil : hook
+            TestState.gfxTrimHook = inGPU ? hook : nil
+        }
+        gov.step(p95Ms: 10, thermal: .nominal)
+        check(entered.wait(timeout: .now() + 1) == .success, "trim worker entered the expected phase")
+        TestState.lock.withLock {
+            TestState.cacheTrimHook = nil
+            TestState.gfxTrimHook = nil
+        }
+        gov.stop()
+        // Work submitted behind the running trim must be discarded on both
+        // reconfigure and stop. A final meter tick cannot submit any new job.
+        for _ in 0..<2 {
+            gov.configure(gameID: "0100000000010000")
+            gov.step(p95Ms: 10, thermal: .nominal)
+        }
+        gov.stop()
+        gov.configure(gameID: "0100000000010000")
+        gov.cancelMemoryTrims()
+        gov.step(p95Ms: 10, thermal: .nominal)
+        Task.detached {
+            await DynamicScaleGovernor.drainMemoryTrimsForQuit()
+            drained.signal()
+        }
+        check(drained.wait(timeout: .now() + 0.05) == .timedOut, "quit cannot cross an active trim")
+        release.signal()
+        check(drained.wait(timeout: .now() + 1) == .success, "quit proceeds when the active call returns")
+        checkEqual(snapshotTrim().0, [32], "cancelled trims and the final tick never enter Rust")
+        checkEqual(snapshotTrim().1, inGPU ? 1 : 0, "only a host call already in progress can finish")
+    }
 
     // 12 GB+ iPhone guard: never trims even when avail < 900 MiB
     gov.stop()
@@ -5154,7 +5211,7 @@ private func testFlagDoctorLeavesOtherProgramsAndJITAlone() {
 /// Play time is the seconds that drew frames; a big game's folder is deleted off the main thread; the logs are zipped off it.
 private func testPlaytimeDeletionAndLogsOffMain() {
     let flush = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "func flushSessionSnapshot(", to: "UIPrefs.addPlaytime(")
-    check(flush.contains("SessionHistory.playedSeconds(sessionPoints)") && !flush.contains("timeIntervalSince"), "play time is measured, not the wall clock")
+    check(flush.contains("sessionStats.playedSeconds") && !flush.contains("timeIntervalSince"), "play time is measured, not the wall clock")
     let delete = hyperCoreSourceSlice("Library/Shelf.swift", from: "func delete(_ item: ShelfItem", to: "func removeDownload(")
     if let snap = delete.range(of: "Saves.snapshot("), let refuse = delete.range(of: "n'est pas supprimé : sa sauvegarde"), let rm = delete.range(of: "remove(Engine.gameDir(g.id)") {
         check(snap.lowerBound < rm.lowerBound && refuse.lowerBound < rm.lowerBound, "the save is copied, or nothing is deleted, before the folder moves")
@@ -6618,13 +6675,18 @@ private func testRestartedGameAndSessionTitle() {
 /// C-1.2, C-1.3, C-2.1, C-2.6, C-2.7, C-2.8, C-3.4, G-3.7, G-3.8: the state after a game, a build, a pause or a refusal.
 private func testStatesAfterAGameABuildOrARefusal() {
     let perf = hyperCoreSource("HyperCore/Engine/PerfLog.swift")
-    check(perf.contains("max(SessionHistory.playedSeconds(sessionPoints), presentedSeconds)"), "a game without the NVN counter has its play time")
+    check(perf.contains("max(sessionStats.playedSeconds, presentedSeconds)"), "a game without the NVN counter has its play time")
     let timer = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "Timer(timeInterval: 1, repeats: true)", to: "RunLoop.main.add(")
     let tick = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "private func tick() {", to: "static func recentSamples(")
     let publish = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "private func publish() {", to: "private static func processResidentMB(")
     check(timer.contains("self?.tick()") && tick.contains("publish()"), "the repeating timer publishes frame readings while running")
-    checkOrder(publish, "if presents > lastPresentCount { presentedSeconds += 1 }", "lastPresentCount = presents",
+    checkOrder(publish, "if presents > lastPresentCount { presentedSeconds += 1 }", "lastPresentCount = presents\n",
                "count only intervals with new presents before updating the baseline")
+    let stop = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "func stop() {", to: "private func stopTimer()")
+    check(!stop.contains("tick()") && stop.contains("stopTimer()"), "quit never counts a fractional interval as another second")
+    check(!tick.contains("autoTuneWrite") && tick.contains("pendingCap = DynamicScaleGovernor.shared.takeAutoTuneCap()"), "the timer defers the next-launch settings")
+    checkOrder(stop, "flushSessionSnapshot(sync: true)", "GameSettingsFile.autoTuneWriteCap(", "history precedes next-launch FPS writes")
+    checkOrder(stop, "context.changedDuringPlay != true", "GameSettingsFile.autoTuneWriteScale(", "manual edits take priority over auto tuning")
 
     let root = hyperCoreSource("HyperCore/App/RootView.swift")
     let dismiss = hyperCoreSourceSlice("App/RootView.swift", from: "private func dismissPlaying()", to: "private func keepSave(")
@@ -7165,7 +7227,9 @@ private func testLaunchGameAndQuitC2() {
     let gracefully = hyperCoreSourceSlice("Engine/Engine.swift", from: "static func quitGameGracefully()", to: "private static func clipBeingWritten()")
     check(gracefully.contains("PerfMeter.shared.stop()") && !gracefully.contains("flushSessionSnapshot"), "a quit that closes the app keeps the 3D size found, and stops the timer")
     let end = hyperCoreSourceSlice("Engine/Engine.swift", from: "private static func endProcess()", to: "private static func closeProcess(")
-    checkOrder(end, "DispatchQueue.global(", "ibuilder_quit_game(docs)", "the interface is not held while the game saves")
+    checkOrder(end, "Task.detached(", "ibuilder_quit_game(docs)", "the interface is not held while the game saves")
+    checkOrder(end, "await DynamicScaleGovernor.drainMemoryTrimsForQuit()", "ibuilder_quit_game(docs)", "drain trims before closing the process")
+    checkOrder(quit, "await DynamicScaleGovernor.drainMemoryTrimsForQuit()", "ibuilder_quit_game_in_process(", "drain trims before in-process teardown")
     checkOrder(end, "ibuilder_quit_game(docs)", "closeProcess(after: 12)", "the engine's 12 s count from the SIGTERM")
 
     // 2.31: the frame rate of a game without the NVN counter
@@ -7203,9 +7267,31 @@ private func testLaunchGameAndQuitC2() {
         checkEqual([s.archivedPipelines, s.archiveFiles, Int(s.archiveBytes)], [420, 3, 1524], "its pipelines, by name or by index, its files and their size")
         checkEqual(s.uncountedFiles, 1, "a file without an index is not counted as zero pipelines")
         try! Data("old".utf8).write(to: game.appendingPathComponent("pipelines-a.mtlarchive"))
-        GpuArchivePrepLogic.armPrecompile(gameDir: game, clearExisting: true)
-        checkEqual(GpuArchivePrepLogic.inspect(gameDir: game, currentOS: "").archiveFiles, 3, "an obsolete old archive goes alone")
-        checkEqual(GpuArchivePrepLogic.clearArchives(gameDir: game), 7, "every file of the folder goes")
+        func legacy(_ name: String, _ content: String) {
+            try! Data(content.utf8).write(to: game.appendingPathComponent(name))
+        }
+        legacy("pipelines-a.mtlarchive.hdr", "os=Version 26.20\npipelines=10\n")
+        legacy("pipelines-a.mtlarchive.fail", "failed")
+        legacy("layer-pipelines-b.mtlarchive", "current")
+        legacy("layer-pipelines-b.mtlarchive.hdr", "os=Version 26.2 (23C55)\npipelines=3\n")
+        legacy("pipelines-c.mtlarchive", "unknown")
+        legacy("pso_tail.tsv", "learned")
+        let marker = game.appendingPathComponent(GpuArchivePrepLogic.markerFileName)
+        try! fm.createDirectory(at: marker, withIntermediateDirectories: true)
+        check(!GpuArchivePrepLogic.armPrecompile(gameDir: game, clearExisting: true, currentOS: "Version 26.2"), "marker failure reported")
+        check(!GpuArchivePrepLogic.inspect(gameDir: game).armed, "a marker directory is not an armed request")
+        check(GpuArchivePrepLogic.consumeArmedPrecompile(gameDir: game).isEmpty, "no overrides from a failed marker")
+        GpuArchivePrepLogic.cancelPrecompile(gameDir: game)
+        check(fm.fileExists(atPath: marker.path), "cancelling never removes a directory")
+        checkEqual(GpuArchivePrepLogic.inspect(gameDir: game, currentOS: "Version 26.2").archiveFiles, 6, "failed arm leaves every archive intact")
+        try! fm.removeItem(at: marker)
+        check(GpuArchivePrepLogic.armPrecompile(gameDir: game, clearExisting: true, currentOS: "Version 26.2"), "arm mixed archives")
+        let kept = GpuArchivePrepLogic.inspect(gameDir: game, currentOS: "Version 26.2")
+        checkEqual(kept.archiveFiles, 5, "only the stale archive goes; unknown and Metal 4 survive")
+        check(!kept.staleOS && kept.archivedPipelines == 423, "matching GL/VK archive is reusable")
+        check(fm.fileExists(atPath: game.appendingPathComponent("pso_tail.tsv").path), "keep learned tail")
+        check(!fm.fileExists(atPath: game.appendingPathComponent("pipelines-a.mtlarchive.fail").path), "remove stale sidecars")
+        checkEqual(GpuArchivePrepLogic.clearArchives(gameDir: game), 11, "explicit clear still removes all archives and the tail")
         check(!fm.fileExists(atPath: metal4.path) && GpuArchivePrepLogic.inspect(gameDir: game, currentOS: "").archiveFiles == 0, "nothing is left")
     }
 

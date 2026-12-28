@@ -1,5 +1,63 @@
 import Foundation
 
+/// Poll only new frames and unfinished command buffers. Bound the work after suspension,
+/// even when the host no longer retains timestamps for older frame IDs.
+struct GPUFrameSampler {
+    static let capacity: UInt64 = 256 // two 120 Hz ticks plus completion slack
+    private var last: UInt64 = 0
+    private var pending: [UInt64] = []
+    private(set) var missed: UInt64 = 0
+    var sampledThrough: UInt64 { pending.first.map { $0 - 1 } ?? last }
+
+    /// Background time is unmeasured, not a series of missed GPU frames.
+    mutating func resume(at frame: UInt64) {
+        last = frame
+        pending.removeAll()
+    }
+
+    mutating func poll(through frame: UInt64, read: (UInt64) -> Double) -> [Double] {
+        if frame < last { last = 0; pending.removeAll() }
+        let cutoff = frame > Self.capacity ? frame - Self.capacity : 0
+        if last < cutoff { missed += cutoff - last }
+        var values: [Double] = []
+        var retry: [UInt64] = []
+        func sample(_ id: UInt64) {
+            let ms = read(id)
+            if ms.isFinite && ms >= 0 { values.append(ms) } else { retry.append(id) }
+        }
+        for id in pending {
+            if id <= cutoff { missed += 1 } else { sample(id) }
+        }
+        if last < frame {
+            for id in (max(last, cutoff) + 1)...frame { sample(id) }
+        }
+        pending = retry
+        last = frame
+        return values
+    }
+}
+
+/// GPU work completed since the previous poll, not the time between screen presents.
+struct GPUInterval {
+    let count: Int
+    let mean: Double?
+    let p95: Double?
+    let p99: Double?
+    let over50: Int
+    let over100: Int
+
+    init(_ samples: [Double]) {
+        let sorted = samples.filter { $0.isFinite && $0 > 0 }.sorted()
+        let n = sorted.count
+        count = n
+        mean = n == 0 ? nil : sorted.reduce(0, +) / Double(n)
+        p95 = n == 0 ? nil : sorted[(n * 95 - 1) / 100]
+        p99 = n == 0 ? nil : sorted[(n * 99 - 1) / 100]
+        over50 = n - (sorted.firstIndex { $0 > 50 } ?? n)
+        over100 = n - (sorted.firstIndex { $0 > 100 } ?? n)
+    }
+}
+
 /// Downsampled per-second sample from a play session for the Style H thermal/FPS timeline chart.
 struct SessionPoint: Codable, Equatable {
     var tSec: Int
@@ -7,6 +65,58 @@ struct SessionPoint: Codable, Equatable {
     var gpuMs: Double?
     var thermalRaw: Int
     var memMB: Int
+}
+
+/// Exact reductions over every observation, independent of the bounded chart history.
+struct LiveSessionStats {
+    // A power of two plus the endpoint: a full grid can be halved without losing either end.
+    static let chartCapacity = 1025
+    private var points: [SessionPoint] = []
+    private var spacing = 1
+    private var observations = 0
+    var retainedPointCount: Int { points.count }
+    private var fpsSum = 0.0
+    private var fpsCount = 0
+    private var gpuSum = 0.0
+    private var gpuCount = 0
+    private var peakThermal = 0
+    private var peakMemory = 0
+    private(set) var playedSeconds = 0
+    private(set) var wasPaused = false
+
+    mutating func append(_ point: SessionPoint) {
+        if let last = points.last, point.tSec - last.tSec > 5 { wasPaused = true }
+        // Always keep the latest observation (also the pause baseline). If it was
+        // between grid points, replace it rather than giving newer history more weight.
+        if observations > 0 && (observations - 1) % spacing != 0 { points.removeLast() }
+        if points.count == Self.chartCapacity {
+            points = stride(from: 0, to: points.count, by: 2).map { points[$0] }
+            spacing *= 2
+        }
+        points.append(point)
+        observations += 1
+        peakThermal = max(peakThermal, point.thermalRaw)
+        peakMemory = max(peakMemory, point.memMB)
+        if point.fps.isFinite && point.fps >= 0 {
+            fpsSum += point.fps
+            fpsCount += 1
+        }
+        if point.fps > 0 {
+            playedSeconds += 1
+            if let ms = point.gpuMs, ms.isFinite && ms > 0 {
+                gpuSum += ms
+                gpuCount += 1
+            }
+        }
+    }
+
+    func snapshot() -> SessionRecord? {
+        guard !points.isEmpty else { return nil }
+        return SessionRecord(recordedAt: Date(), avgFps: fpsCount > 0 ? fpsSum / Double(fpsCount) : 0,
+                             avgGpuMs: gpuCount > 0 ? gpuSum / Double(gpuCount) : nil,
+                             peakThermalRaw: peakThermal, peakMemMB: peakMemory,
+                             points: SessionTelemetryStore.downsample(points))
+    }
 }
 
 /// The game's frame rate between two readings of the engine's counters.  A game that draws with NVN counts its own frames (`dm_nvn_frame_count`); one that uses OpenGL or
@@ -25,12 +135,20 @@ struct FrameRateCounter: Equatable {
         return 1000 / nativeFPS
     }
 
-    init(startedAt: TimeInterval) { lastAt = startedAt }
+    init(startedAt: TimeInterval, nvnFrames: UInt64 = 0, presents: UInt64 = 0) {
+        lastAt = startedAt
+        lastNVN = nvnFrames
+        lastPresent = presents
+    }
 
     /// nil: nothing drawn yet, the first reading of a counter (it only sets the base), or a reading too close to the last one.  0: a second with no new picture.
     mutating func reading(nvnFrames: UInt64, presents: UInt64, at now: TimeInterval) -> Double? {
         let dt = now - lastAt
-        guard dt >= Self.minInterval else { return nil }
+        guard dt >= Self.minInterval else {
+            nativeFPS = nil
+            outputFPS = nil
+            return nil
+        }
         // Keep two independent baselines. A game's first NVN frame must not reset the
         // presentation rate, and a present-only renderer has no measured native FPS.
         func rate(_ current: UInt64, since base: UInt64) -> Double? {

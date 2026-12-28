@@ -771,7 +771,6 @@ enum Engine {
             RunJournal.app("partie quittée : un arrêt est déjà en cours, ce second Quitter ne fait rien")
             return
         }
-        PerfMeter.shared.flushSessionSnapshot(sync: true)
         // The perf meter's 1 s timer and the scale governor call the host through pointers they cached: they stop before the host goes, not when the chain comes back after it
         PerfMeter.shared.stop()
         stopHostCapture()
@@ -795,6 +794,7 @@ enum Engine {
             LiveSaveCopy.flushHostSaves(timeoutMs: 5_000)
             // then its verdict on the iCloud save, which only a loaded host gives: the game's page offers the choice
             CloudSavesBookmark.recordConflictBeforeTeardown()
+            await DynamicScaleGovernor.drainMemoryTrimsForQuit()
             // asks the game to leave first, and waits (15 s at most) for the save some games only write then; the host's saves go out again after it
             let rc = docs.withCString { ibuilder_quit_game_in_process($0) }
             await MainActor.run {
@@ -894,7 +894,8 @@ enum Engine {
     private static func endProcess() {
         let docs = documents.path
         // off the main thread: the core may wait here for the save a game writes when it is asked to leave, and the 12 s count from the SIGTERM
-        DispatchQueue.global(qos: .userInitiated).async {
+        Task.detached(priority: .userInitiated) {
+            await DynamicScaleGovernor.drainMemoryTrimsForQuit()
             ibuilder_quit_game(docs)
             closeProcess(after: 12)
         }

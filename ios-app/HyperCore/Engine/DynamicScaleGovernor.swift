@@ -8,6 +8,27 @@ extension Notification.Name {
     static let coolBoostStateChanged = Notification.Name("CoolBoostStateChanged")
 }
 
+/// Poll on the existing foreground tick. Hysteresis keeps background prewarm from
+/// restarting as soon as a trim frees a few blocks. A missing reading is not pressure.
+struct GameMemoryPressure {
+    private(set) var paused = false
+    private var nextPoll: TimeInterval = 0
+    private var nextTrim: TimeInterval = 0
+
+    mutating func shouldTrim(now: TimeInterval, forcePoll: Bool, available: () -> Int) -> Bool {
+        guard forcePoll || now >= nextPoll else { return false }
+        nextPoll = now + 5
+        let bytes = available()
+        guard bytes > 0 else { return false }
+        if bytes >= 1100 * 1024 * 1024 { paused = false }
+        guard bytes < 900 * 1024 * 1024 else { return false }
+        paused = true
+        guard now >= nextTrim else { return false }
+        nextTrim = now + 30
+        return true
+    }
+}
+
 /// 3-stage thermal governor (« CoolBoost ») and 120 Hz ProMotion policy.
 /// Main thread only (`PerfMeter`'s timer and the game screen's observer are both on the main run loop).
 final class DynamicScaleGovernor {
@@ -74,9 +95,34 @@ final class DynamicScaleGovernor {
     private var recoveryBackoffIndex = 0
     private var gpuBudgetMs = 25.5
     private var lastWarmPause: Bool?
+    private var pressure = GameMemoryPressure()
     private var isBackgrounded = false
     private var cachedWarmPause: (@convention(c) (Int32) -> Void)?
     private var cachedMemTrim: (@convention(c) () -> Void)?
+
+    // The worker never holds this lock over a Rust or host call. stop/configure can
+    // invalidate a session on main even when a running trim needs the main thread.
+    private final class TrimSession: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.withLock { cancelled = true } }
+        var active: Bool { lock.withLock { !cancelled } }
+    }
+    private static let trimQueue = DispatchQueue(label: "game.memory-trim", qos: .utility)
+    private var trimSession: TrimSession?
+
+    func cancelMemoryTrims() {
+        trimSession?.cancel()
+        trimSession = nil
+    }
+
+    /// After stopping the meter, both quit paths await this FIFO fence before
+    /// tearing down the host. Cancellation alone cannot stop a call already in C.
+    static func drainMemoryTrimsForQuit() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            trimQueue.async { done.resume() }
+        }
+    }
 
     private static let backoffTicks = [60, 120, 240, 300] // 60 s -> 120 s -> 240 s -> 300 s at 1 s/tick
 
@@ -88,7 +134,7 @@ final class DynamicScaleGovernor {
             guard let self else { return }
             self.isBackgrounded = false
             self.lastWarmPause = nil
-            if self.coolBoostEnabled && self.stage != .nominal {
+            if self.coolBoostEnabled && (self.stage != .nominal || self.pressure.paused) {
                 self.setWarmPause(true)
             }
         }
@@ -104,6 +150,8 @@ final class DynamicScaleGovernor {
     }
 
     func configure(gameID: String?) {
+        cancelMemoryTrims()
+        cachedMemTrim = nil
         coolTicks = 0
         nominalHoldTicks = 0
         recoveryBackoffIndex = 0
@@ -111,6 +159,7 @@ final class DynamicScaleGovernor {
         isBackgrounded = false
         stage = .nominal
         lastWarmPause = nil
+        pressure = GameMemoryPressure()
         autoTune = nil
         guard let gid = gameID, !gid.isEmpty else {
             coolBoostEnabled = false
@@ -119,6 +168,7 @@ final class DynamicScaleGovernor {
         if GameSettingsFile.effective(gid, "auto_tune")?.value == "1" { autoTune = AutoTuneLogic.Session() }
         let cbSetting = GameSettingsFile.effective(gid, "coolboost")?.value
         coolBoostEnabled = cbSetting == "balanced" || cbSetting == "1" || cbSetting == "max" || cbSetting == "qos"
+        if coolBoostEnabled { trimSession = TrimSession() }
 
         let fpsTarget = GameSettingsFile.effective(gid, "fps")?.value ?? "30"
         switch fpsTarget {
@@ -136,6 +186,7 @@ final class DynamicScaleGovernor {
     }
 
     func stop() {
+        cancelMemoryTrims()
         coolBoostEnabled = false
         stage = .nominal
         coolTicks = 0
@@ -158,9 +209,9 @@ final class DynamicScaleGovernor {
         return autoTune
     }
 
-    func step(p95Ms: Double?, thermal: ProcessInfo.ThermalState) {
+    func step(p95Ms: Double?, thermal: ProcessInfo.ThermalState, nativeFPS: Double? = nil, measuredFPS: Double? = nil) {
         if autoTune != nil, !isBackgrounded {
-            autoTune?.tick(p95Ms: p95Ms, thermal: thermal.rawValue)
+            autoTune?.tick(p95Ms: p95Ms, thermal: thermal.rawValue, nativeFPS: nativeFPS, measuredFPS: measuredFPS)
         }
         guard coolBoostEnabled, !isBackgrounded else { return }
 
@@ -214,21 +265,22 @@ final class DynamicScaleGovernor {
                 object: nil,
                 userInfo: ["fpsCap": fpsCap, "padAlpha": padAlpha]
             )
-            setWarmPause(nextStage != .nominal)
-            if nextStage != .nominal && Self.procPhysicalMemory() < 10 * 1024 * 1024 * 1024 {
-                let avail = Self.procAvailableMemory()
-                if avail > 0 && avail < 900 * 1024 * 1024 {
-                    if cachedMemTrim == nil, let sym = "dm_gfx_memtrim".withCString({ ibuilder_host_symbol($0) }) {
-                        cachedMemTrim = unsafeBitCast(sym, to: (@convention(c) () -> Void).self)
-                    }
-                    let memTrim = ibuilder_host_torn_down() == 0 ? cachedMemTrim : nil
-                    DispatchQueue.global(qos: .utility).async {
-                        _ = ibuilder_direct_trim_cache(32)
-                        // checked again just before the call: a Quit may have torn the host down since the block was queued
-                        if ibuilder_host_torn_down() == 0 { memTrim?() }
-                    }
-                }
-            }
+        }
+        let trim = Self.procPhysicalMemory() < 10 * 1024 * 1024 * 1024 && pressure.shouldTrim(
+            now: ProcessInfo.processInfo.systemUptime, forcePoll: nextStage != prevStage,
+            available: Self.procAvailableMemory)
+        let pause = nextStage != .nominal || pressure.paused
+        if pause != (lastWarmPause ?? false) { setWarmPause(pause) }
+        guard trim, let session = trimSession else { return }
+        if cachedMemTrim == nil, let sym = "dm_gfx_memtrim".withCString({ ibuilder_host_symbol($0) }) {
+            cachedMemTrim = unsafeBitCast(sym, to: (@convention(c) () -> Void).self)
+        }
+        let memTrim = ibuilder_host_torn_down() == 0 ? cachedMemTrim : nil
+        Self.trimQueue.async {
+            guard session.active else { return }
+            _ = ibuilder_direct_trim_cache(32)
+            // A stop or reconfigure during the Rust trim cancels the GPU half.
+            if session.active && ibuilder_host_torn_down() == 0 { memTrim?() }
         }
     }
 
@@ -246,7 +298,7 @@ final class DynamicScaleGovernor {
 }
 
 /// « Auto » (`auto_tune` row of settings.tsv, app-only: the core has no switch for it). The engine has no live setter for the frame cap or the render size, so the
-/// decisions are rows for the NEXT launch: the first ~60 s of play choose the cap from the GPU p95, and the thermal state steps the 3D size down before it reaches
+/// decisions are rows for the NEXT launch: a 60-sample window uses GPU p95 and native FPS, and the thermal state steps the 3D size down before it reaches
 /// « serious » (and back up after a cool session), only for a build whose render-scale stub honours `DM_RENDER_SCALE`. Pure logic: the app feeds it and writes the rows.
 enum AutoTuneLogic {
     /// Seconds of measured play (one p95 a second) before the cap is chosen.
@@ -309,22 +361,40 @@ enum AutoTuneLogic {
         }
     }
 
-    /// Accumulates one session's seconds (the governor's tick): per-second p95 for the first window, the thermal peak and the nominal seconds.
+    /// Temperatures count only on ticks with actual play. Preserve present-only games
+    /// for scale tuning without treating generated pictures as native frames.
     struct Session {
         private(set) var p95Samples: [Double] = []
         private(set) var thermalPeak = 0
         private(set) var nominalSeconds = 0
         private(set) var capDecided = false
+        private var slowNative: [Bool] = []
 
-        mutating func tick(p95Ms: Double?, thermal: Int) {
-            if let p95Ms, p95Ms > 0, p95Samples.count < AutoTuneLogic.windowSeconds { p95Samples.append(p95Ms) }
+        mutating func tick(p95Ms: Double?, thermal: Int, nativeFPS: Double? = nil, measuredFPS: Double? = nil) {
+            let validGPU = p95Ms.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            if let rate = nativeFPS ?? measuredFPS {
+                guard rate.isFinite, rate > 0 else { return }
+            } else if validGPU == nil {
+                return
+            }
             thermalPeak = max(thermalPeak, thermal)
             if thermal == 0 { nominalSeconds += 1 }
+            guard !capDecided, let ms = validGPU else { return }
+            if p95Samples.count == AutoTuneLogic.windowSeconds {
+                p95Samples.removeFirst()
+                slowNative.removeFirst()
+            }
+            p95Samples.append(ms)
+            slowNative.append(nativeFPS.map { $0 < 27 } ?? false)
         }
 
-        /// The cap, once per session, as soon as the window is full.
+        /// Slow native counters with spare GPU time cannot distinguish a cutscene,
+        /// a game-imposed cap and a CPU bottleneck. Keep the existing cap instead
+        /// of forcing 30 or 60. Wait for at least 90% normal readings in the window.
         mutating func takeCap(screenMaxHz: Int, allows40: Bool) -> Int? {
             guard !capDecided, let c = AutoTuneLogic.capDecision(p95Samples: p95Samples, screenMaxHz: screenMaxHz, allows40: allows40) else { return nil }
+            let slowCount = slowNative.reduce(0) { $0 + ($1 ? 1 : 0) }
+            if c > 30 && slowCount * 10 > AutoTuneLogic.windowSeconds { return nil }
             capDecided = true
             return c
         }

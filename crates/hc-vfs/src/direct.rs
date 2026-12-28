@@ -29,7 +29,8 @@
 //!
 //! An LRU of `Config::cache_blocks` decoded blocks, shared by all readers.  A block being decoded
 //! is marked in flight, so two readers that miss the same block wait for one decode.  A read that
-//! continues the previous one asks for the next [`Config::readahead`] blocks ahead of time.  The
+//! continues the previous one asks for the next [`Config::readahead`] blocks ahead of time.
+//! Demand reads take priority, including blocks already queued for readahead. The
 //! caller's buffer is filled by `memcpy` from decoded blocks, never by a system call: the guest
 //! buffer is never handed to `pread` (the 64 KiB bounce rule of `contracts/hyper_abi.h`, seam 1).
 //!
@@ -202,6 +203,8 @@ struct State {
     /// a ceiling a memory warning ([`DirectRomFs::trim_cache`]) set: `set_cache_cap` may lower the cap under it but never raise it over it, until the hold expires or [`DirectRomFs::lift_cache_ceiling`]
     ceiling: Option<(usize, std::time::Instant)>,
     inflight: HashSet<u64>,
+    demand: VecDeque<u64>,
+    speculative: VecDeque<u64>,
     failed: HashMap<u64, String>,
     /// blocks a `fetch` is waiting for (block -> readers): never evicted, so a block decoded for a reader is still there when it comes to take it (concurrent readers on a small cache
     /// used to evict each other's blocks before they were collected: decoded again, over and over)
@@ -216,7 +219,58 @@ impl State {
         }
     }
 
+    // Bound both speculative work and the promotion scan even for very large caches.
+    fn speculative_limit(&self) -> usize {
+        self.cap.min(64)
+    }
+
+    fn resize(&mut self, cap: usize) {
+        self.cap = cap;
+        while self.speculative.len() > self.speculative_limit() {
+            let b = self.speculative.pop_back().unwrap();
+            self.inflight.remove(&b);
+        }
+    }
+
+    /// One channel token per accepted block. Publish both under the cache lock so a
+    /// reader cannot miss a promotion between reserving and enqueueing a prefetch.
+    /// The channel is unbounded; workers release the receiver before locking State.
+    fn enqueue(&mut self, b: u64, jobs: Option<&mpsc::Sender<()>>) -> Result<(), Error> {
+        if self.inflight.contains(&b) {
+            return Ok(());
+        }
+        let demand = self.pins.contains_key(&b);
+        if !demand && self.speculative.len() >= self.speculative_limit() {
+            return Ok(());
+        }
+        let tx = jobs.ok_or_else(|| Error::Worker("montage fermé".into()))?;
+        tx.send(())
+            .map_err(|_| Error::Worker("plus aucun fil de décodage".into()))?;
+        self.inflight.insert(b);
+        if demand {
+            self.demand.push_back(b);
+        } else {
+            self.speculative.push_back(b);
+        }
+        Ok(())
+    }
+
+    fn next_job(&mut self) -> Option<u64> {
+        self.demand
+            .pop_front()
+            .or_else(|| self.speculative.pop_front())
+    }
+
     fn pin(&mut self, b: u64) {
+        // Only the first waiter can promote. A worker already decoding this
+        // block has removed it from the queue but keeps it in flight.
+        if !self.pins.contains_key(&b)
+            && self.inflight.contains(&b)
+            && let Some(i) = self.speculative.iter().position(|&job| job == b)
+        {
+            self.speculative.remove(i);
+            self.demand.push_back(b);
+        }
         *self.pins.entry(b).or_insert(0) += 1;
     }
 
@@ -404,7 +458,7 @@ pub struct DirectRomFs {
     block: u64,
     readahead: u64,
     shared: Arc<Shared>,
-    jobs: Mutex<Option<mpsc::Sender<u64>>>,
+    jobs: Option<mpsc::Sender<()>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     streams: Mutex<StreamTracker>,
     worker_count: usize,
@@ -419,7 +473,7 @@ fn worker(
     keys: Arc<Keys>,
     block: u64,
     allow_ncz_envelope: bool,
-    jobs: Arc<Mutex<mpsc::Receiver<u64>>>,
+    jobs: Arc<Mutex<mpsc::Receiver<()>>>,
     shared: Arc<Shared>,
     ready: Ready,
 ) {
@@ -482,7 +536,16 @@ fn worker(
             let rx = jobs.lock().unwrap_or_else(|p| p.into_inner());
             rx.recv()
         };
-        let Ok(b) = job else { break };
+        let Ok(()) = job else { break };
+        let Some(b) = shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .next_job()
+        else {
+            // A cache shrink may have discarded speculative work after signalling.
+            continue;
+        };
         let r = match b.checked_mul(block) {
             None => Err(format!("débordement d'offset pour le bloc {b}")),
             Some(start) if start >= len => Err(format!(
@@ -543,7 +606,7 @@ impl DirectRomFs {
             ready: Condvar::new(),
             counters: Counters::default(),
         });
-        let (tx, rx) = mpsc::channel::<u64>();
+        let (tx, rx) = mpsc::channel::<()>();
         let rx = Arc::new(Mutex::new(rx));
         let mut handles = Vec::new();
         let spawn = |handles: &mut Vec<JoinHandle<()>>,
@@ -576,7 +639,7 @@ impl DirectRomFs {
                 return Err(e);
             }
         };
-        let refuse = |e: Error, tx: mpsc::Sender<u64>, handles: Vec<JoinHandle<()>>| {
+        let refuse = |e: Error, tx: mpsc::Sender<()>, handles: Vec<JoinHandle<()>>| {
             drop(tx);
             for h in handles {
                 let _ = h.join();
@@ -636,7 +699,7 @@ impl DirectRomFs {
             block,
             readahead: cfg.readahead as u64,
             shared,
-            jobs: Mutex::new(Some(tx)),
+            jobs: Some(tx),
             workers: Mutex::new(handles),
             streams: Mutex::new(StreamTracker::new()),
             worker_count: count,
@@ -694,7 +757,7 @@ impl DirectRomFs {
         if let Some((ceil, _)) = st.ceiling {
             cap = cap.min(ceil);
         }
-        st.cap = cap;
+        st.resize(cap);
         self.shared.cap.store(cap, Ordering::Relaxed);
         st.evict_to(cap);
     }
@@ -716,21 +779,11 @@ impl DirectRomFs {
     pub fn trim_cache(&self, target_blocks: usize) -> u64 {
         let mut st = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         let cap = st.cap.min(target_blocks.max(4));
-        st.cap = cap;
+        st.resize(cap);
         st.ceiling = Some((cap, std::time::Instant::now()));
         self.shared.cap.store(cap, Ordering::Relaxed);
         let freed = st.evict_to(target_blocks);
         freed as u64 * self.block
-    }
-
-    fn send(&self, block: u64) -> Result<(), Error> {
-        let jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-        match jobs.as_ref() {
-            Some(tx) => tx
-                .send(block)
-                .map_err(|_| Error::Worker("plus aucun fil de décodage".into())),
-            None => Err(Error::Worker("montage fermé".into())),
-        }
     }
 
     /// Fills `buf` with the image at `off`.  Returns the bytes read: `buf.len()`, fewer at the end
@@ -820,18 +873,15 @@ impl DirectRomFs {
             let next = end.div_ceil(self.block);
             let stop = len.div_ceil(self.block).min(next.saturating_add(ra));
             let mut st = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
-            let mut asked = Vec::new();
             for b in next..stop {
-                if !st.blocks.contains_key(&b) && !st.inflight.contains(&b) {
-                    st.inflight.insert(b);
-                    asked.push(b);
+                if st.speculative.len() >= st.speculative_limit() {
+                    break;
                 }
-            }
-            drop(st);
-            for b in asked {
-                c.readahead.fetch_add(1, Ordering::Relaxed);
-                if self.send(b).is_err() {
-                    self.shared.insert(b, Err("montage fermé".into()));
+                if !st.blocks.contains_key(&b) && !st.inflight.contains(&b) {
+                    c.readahead.fetch_add(1, Ordering::Relaxed);
+                    if st.enqueue(b, self.jobs.as_ref()).is_err() {
+                        st.failed.insert(b, "montage fermé".into());
+                    }
                 }
             }
         }
@@ -849,7 +899,7 @@ impl DirectRomFs {
         let mut st = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut first_pass = true;
         loop {
-            let mut ask = Vec::new();
+            let mut send_failed = false;
             let mut missing = false;
             for (i, slot) in got.iter_mut().enumerate() {
                 if slot.is_some() {
@@ -896,22 +946,18 @@ impl DirectRomFs {
                     c.misses.fetch_add(1, Ordering::Relaxed);
                 }
                 // Not cached and nobody decoding it (or it was evicted before this reader took it).
-                if st.inflight.insert(b) {
-                    ask.push(b);
+                if let Err(e) = st.enqueue(b, self.jobs.as_ref()) {
+                    st.failed.insert(b, e.to_string());
+                    send_failed = true;
+                    break;
                 }
             }
             first_pass = false;
             if !missing {
                 break;
             }
-            if !ask.is_empty() {
-                drop(st);
-                for b in ask {
-                    if let Err(e) = self.send(b) {
-                        self.shared.insert(b, Err(e.to_string()));
-                    }
-                }
-                st = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            if send_failed {
+                // Consume the error and release this read's pins without waiting.
                 continue;
             }
             st = self
@@ -936,7 +982,7 @@ impl DirectRomFs {
 impl Drop for DirectRomFs {
     fn drop(&mut self) {
         // Closing the job channel ends every worker's loop; their files close with their stacks.
-        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).take();
+        self.jobs.take();
         let handles = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|p| p.into_inner()));
         for h in handles {
             let _ = h.join();
@@ -1507,6 +1553,69 @@ mod tests {
         )
         .unwrap();
         (m, image, dir)
+    }
+
+    #[test]
+    fn demand_overtakes_readahead_without_requeueing_active_blocks() {
+        let mut st = State::new(8);
+        let (tx, rx) = mpsc::channel();
+        for b in 0..4 {
+            st.enqueue(b, Some(&tx)).unwrap();
+        }
+        rx.try_recv().unwrap();
+        assert_eq!(st.next_job(), Some(0)); // already decoding
+        for b in [8, 2, 0, 2, 8] {
+            st.pin(b);
+            st.enqueue(b, Some(&tx)).unwrap();
+        }
+        drop(tx); // queued work drains before shutdown
+        let order: Vec<_> = rx.into_iter().map(|()| st.next_job().unwrap()).collect();
+        assert_eq!(order, [8, 2, 1, 3]);
+        assert_eq!(st.next_job(), None);
+        assert_eq!(st.inflight.len(), 5);
+    }
+
+    #[test]
+    fn speculative_limit_never_blocks_demand_even_after_shrink() {
+        let (tx, rx) = mpsc::channel();
+        let mut st = State::new(1024);
+        for b in 0..1000 {
+            st.enqueue(b, Some(&tx)).unwrap();
+        }
+        assert_eq!(st.speculative.len(), 64);
+        st.pin(63);
+        st.resize(4);
+        assert_eq!(st.speculative.len(), 4);
+        assert_eq!(st.inflight.len(), 5);
+        for b in [5, 999] {
+            // cancelled and never admitted, respectively
+            assert!(!st.inflight.contains(&b));
+            st.pin(b);
+            st.enqueue(b, Some(&tx)).unwrap();
+        }
+        drop(tx);
+        let tokens = rx.into_iter().count();
+        assert_eq!(tokens, 66);
+        let order: Vec<_> = (0..tokens).filter_map(|_| st.next_job()).collect();
+        assert_eq!(order, [63, 5, 999, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn unavailable_workers_leave_no_pins_or_pending_jobs() {
+        let (mut m, _, dir) = big_mount("disconnected", small());
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        for jobs in [Some(tx), None] {
+            m.jobs = jobs;
+            assert!(matches!(m.fetch(0, 1), Err(Error::Read(_))));
+            let mut st = m.shared.state.lock().unwrap();
+            assert!(st.pins.is_empty());
+            assert!(st.inflight.is_empty());
+            assert!(st.failed.is_empty());
+            assert_eq!(st.next_job(), None);
+        }
+        drop(m);
+        fs::remove_dir_all(&dir).ok();
     }
 
     fn slot(freq: u8) -> Slot {

@@ -76,7 +76,8 @@ struct CompatRecord: Equatable {
     let settings: [String: String]
 
     /// From the seconds that drew images, never the wall clock: a game frozen on a black screen does not « play ».
-    static func state(points: [SessionPoint]) -> State { SessionHistory.playedSeconds(points) >= playsSeconds ? .plays : .menus }
+    static func state(points: [SessionPoint]) -> State { state(playedSeconds: SessionHistory.playedSeconds(points)) }
+    static func state(playedSeconds: Int) -> State { playedSeconds >= playsSeconds ? .plays : .menus }
 
     /// `key<TAB>value` lines, then `setting<TAB>key<TAB>value` sorted by key. Tabs and newlines in values become spaces.
     func encode() -> String {

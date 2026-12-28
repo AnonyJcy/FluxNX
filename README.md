@@ -79,7 +79,7 @@
 <summary><strong>没有 Mac：通过 GitHub Actions 构建</strong></summary>
 
 1. 在有工作流运行权限的仓库打开 **Actions → Build IPA → Run workflow**。没有写入权限时，先 Fork 本仓库并在自己的仓库中启用 Actions。
-2. 选择要构建的分支。`tag` 填写 `v` 加上该分支 [MARKETING_VERSION](ios-app/project.yml) 的值，例如 `v1.0.0`。保持 `publish` **不勾选**。
+2. 选择要构建的分支。`tag` 填写 `v` 加上该分支 [MARKETING_VERSION](ios-app/project.yml) 的值，例如 `v1.0.1`。保持 `publish` **不勾选**。
 3. 构建成功后，在该次运行的 **Artifacts** 中下载 IPA。构建依赖可用的 Xcode 和上游引擎资源；构建产物不等同于正式发行版。
 
 [查看本仓库的 Build IPA 工作流](https://github.com/AnonyJcy/FluxNX/actions/workflows/build-ipa.yml)

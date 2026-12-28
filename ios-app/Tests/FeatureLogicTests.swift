@@ -25,6 +25,10 @@ func runFeatureLogicTests(assertFn: @escaping (Bool, String) -> Void) {
     testAirReportLogic()
     testLogExcerptKeepsTheBoot()
     testGLCaptureNotice()
+    testBootRefillSchedule()
+    testGameMemoryPressure()
+    testLiveSessionStats()
+    testGPUFrameSampler()
     testAutoTuneLogic()
     testProfileFixRules()
     testCompatRecord()
@@ -149,6 +153,115 @@ private func testPackMadeOtherwiseIsNotPulled() {
            "a pack the settings make stage 3 build again does not hold a fetch back")
 }
 
+private func testBootRefillSchedule() {
+    var queue = BootRefillSchedule()
+    fcheckEqual(queue.claim(total: 3, worker: 1, now: 0, thermal: 2, available: 0), .wait(0.05), "refill: hot secondary yields")
+    fcheckEqual(queue.claim(total: 3, worker: 0, now: 0, thermal: 3, available: 1), .compile(0), "refill: primary progresses")
+    fcheckEqual(queue.claim(total: 3, worker: 1, now: 1, thermal: 0, available: 1), .wait(0.05), "refill: memory pressure yields")
+    queue.serviceInterrupted(at: 1)
+    queue.serviceInterrupted(at: 2)
+    fcheckEqual(queue.claim(total: 3, worker: 0, now: 3, thermal: 0, available: 0), .wait(0.05), "refill: second interruption extends pause")
+    fcheckEqual(queue.claim(total: 3, worker: 1, now: 4, thermal: 0, available: 0), .compile(1), "refill: no gap on recovery")
+    fcheckEqual(queue.claim(total: 3, worker: 0, now: 4, thermal: 0, available: 0), .compile(2), "refill: final unique claim")
+    fcheckEqual(queue.claim(total: 3, worker: 1, now: 4, thermal: 3, available: 1), .finish, "refill: no wait after drain")
+}
+
+private func testGameMemoryPressure() {
+    var pressure = GameMemoryPressure()
+    func poll(_ time: Double, _ mib: Int, force: Bool = false) -> Bool {
+        pressure.shouldTrim(now: time, forcePoll: force) { mib * 1024 * 1024 }
+    }
+    fcheck(!poll(0, 900) && !pressure.paused, "memory: healthy boundary")
+    fcheck(!poll(4, 500) && !pressure.paused, "memory: polls are spaced")
+    fcheck(poll(5, 899) && pressure.paused, "memory: pressure alone pauses the tail")
+    fcheck(!poll(6, 500, force: true), "memory: thermal transition does not bypass trim cooldown")
+    fcheck(!poll(11, 1000) && pressure.paused, "memory: hysteresis")
+    fcheck(!poll(16, 0) && pressure.paused, "memory: unavailable reading cannot release the hold")
+    fcheck(!poll(21, 1100) && !pressure.paused, "memory: recover with headroom")
+    fcheck(!poll(30, 500) && pressure.paused, "memory: pause without repeated trim")
+    fcheck(poll(35, 500), "memory: persistent pressure can trim again")
+}
+
+private func testLiveSessionStats() {
+    var stats = LiveSessionStats()
+    var points: [SessionPoint] = []
+    let capacity = LiveSessionStats.chartCapacity
+    let checkpoints: Set<Int> = [1, 60, 61, 118, 119, 500, 501, capacity, capacity + 1, capacity + 2,
+                                 2 * capacity - 1, 2 * capacity, 10800]
+    var maxRetained = 0
+    fcheck(stats.snapshot() == nil, "stats: no empty session")
+    for n in 1...10800 {
+        let p = SessionPoint(tSec: n + (n > 500 ? 10 : 0), fps: n % 4 == 0 ? 0 : 30,
+                             gpuMs: n % 5 == 0 ? nil : Double(n % 19), thermalRaw: n == 123 ? 3 : 0,
+                             memMB: n == 321 ? 4096 : 1000)
+        stats.append(p)
+        points.append(p)
+        maxRetained = max(maxRetained, stats.retainedPointCount)
+        guard checkpoints.contains(n) else { continue }
+        guard let rec = stats.snapshot() else { fcheck(false, "stats: missing snapshot"); return }
+        fcheckEqual(stats.playedSeconds, SessionHistory.playedSeconds(points), "stats: played seconds")
+        fcheckEqual(stats.wasPaused, SessionHistory.wasPaused(points), "stats: pauses use original timestamps")
+        fcheckEqual(CompatRecord.state(playedSeconds: stats.playedSeconds), CompatRecord.state(points: points), "stats: compatibility")
+        fcheckEqual(rec.avgFps, SessionRecord.averageFps(points), "stats: freezes count toward mean FPS")
+        fcheckEqual(rec.avgGpuMs, SessionRecord.averageGpuMs(points), "stats: valid GPU samples only")
+        fcheckEqual(rec.peakThermalRaw, points.map(\.thermalRaw).max() ?? 0, "stats: peak heat")
+        fcheckEqual(rec.peakMemMB, points.map(\.memMB).max() ?? 0, "stats: peak memory")
+        if n <= capacity {
+            fcheckEqual(rec.points, SessionTelemetryStore.downsample(points), "stats: unchanged short chart")
+        } else {
+            fcheckEqual(rec.points.count, 60, "stats: bounded persisted chart")
+            fcheckEqual(rec.points.first, points.first, "stats: preserve start")
+            fcheckEqual(rec.points.last, points.last, "stats: preserve latest even between grid points")
+            let reference = SessionTelemetryStore.downsample(points)
+            fcheck(zip(rec.points, reference).allSatisfy { abs($0.tSec - $1.tSec) <= 10 + n / 256 }, "stats: chart remains evenly distributed across the whole session")
+        }
+    }
+    fcheck(maxRetained <= capacity, "stats: bounded live chart")
+    var continuous = LiveSessionStats()
+    for n in 1...86400 {
+        continuous.append(SessionPoint(tSec: n, fps: 30, gpuMs: nil, thermalRaw: 0, memMB: 1000))
+    }
+    fcheck(!continuous.wasPaused, "stats: decimation does not manufacture pauses")
+    fcheck(continuous.retainedPointCount <= capacity, "stats: one day remains bounded")
+    continuous.append(SessionPoint(tSec: 86406, fps: 0, gpuMs: nil, thermalRaw: 3, memMB: 5000))
+    fcheck(continuous.wasPaused, "stats: detect a real gap after compaction")
+    fcheckEqual(continuous.snapshot()?.durationSec, 86406, "stats: latest timestamp survives compaction")
+}
+
+private func testGPUFrameSampler() {
+    let work = GPUInterval(Array(repeating: 10.0, count: 94) + [50, 51, 52, 75, 100, 101, .nan, -1, 0])
+    fcheckEqual(work.count, 100, "GPU: invalid times are not completed work")
+    fcheckEqual(work.p95, 50, "GPU: nearest rank p95")
+    fcheckEqual(work.p99, 100, "GPU: nearest rank p99")
+    fcheckEqual(work.over50, 5, "GPU: strictly over 50 ms")
+    fcheckEqual(work.over100, 1, "GPU: strictly over 100 ms")
+    fcheckEqual(GPUInterval([5, 15]).mean, 10, "GPU: current interval only")
+    fcheck(GPUInterval([]).mean == nil && GPUInterval([]).p99 == nil, "GPU: no stale cost on empty tick")
+    var sampler = GPUFrameSampler()
+    let first = sampler.poll(through: 120) { $0 == 118 ? -1 : Double($0) }
+    fcheckEqual(first.count, 119, "GPU: collect a 120 Hz tick except its unfinished frame")
+    fcheckEqual(sampler.sampledThrough, 117, "GPU: keep the gap open")
+    let next = sampler.poll(through: 300) { Double($0) }
+    fcheckEqual(next, [118.0] + (121...300).map { Double($0) }, "GPU: retry only the gap and catch up after a delayed tick")
+    fcheckEqual(sampler.poll(through: 300) { _ in 9 }.count, 0, "GPU: no duplicates on stop")
+    fcheckEqual(sampler.missed, 0, "GPU: no lost samples")
+    let invalid = sampler.poll(through: 301) { _ in .nan }
+    fcheck(invalid.isEmpty, "GPU: nonfinite times are not measurements")
+    let resumed = sampler.poll(through: 701) { Double($0) }
+    fcheckEqual(resumed.count, 256, "GPU: bounded catch-up after suspension")
+    fcheckEqual(sampler.missed, 145, "GPU: count both expired retries and unread frames once")
+    _ = sampler.poll(through: 702) { _ in -1 }
+    sampler.resume(at: 5000)
+    fcheckEqual(sampler.poll(through: 5001) { Double($0) }, [5001], "GPU: discard unfinished work across suspension")
+    fcheckEqual(sampler.missed, 145, "GPU: background gap is not lost work")
+    var resumedRate = FrameRateCounter(startedAt: 100, nvnFrames: 5000, presents: 10000)
+    fcheckEqual(resumedRate.reading(nvnFrames: 5030, presents: 10060, at: 101), 30, "GPU: resume from native baseline")
+    fcheckEqual(resumedRate.outputFPS, 60, "GPU: resume from output baseline")
+    _ = resumedRate.reading(nvnFrames: 5031, presents: 10062, at: 101.05)
+    fcheck(resumedRate.nativeFPS == nil && resumedRate.outputFPS == nil, "GPU: stop never repeats the previous FPS")
+    fcheckEqual(sampler.poll(through: 2) { Double($0) }, [1, 2], "GPU: restart after a counter reset")
+}
+
 private func testAutoTuneLogic() {
     let A = AutoTuneLogic.self
     let few = Array(repeating: 10.0, count: A.windowSeconds - 1)
@@ -184,9 +297,47 @@ private func testAutoTuneLogic() {
     for _ in 0..<A.windowSeconds { session.tick(p95Ms: 12, thermal: 0) }
     fcheckEqual(session.takeCap(screenMaxHz: 120, allows40: true), 60, "auto: the session hands the cap once")
     fcheckEqual(session.takeCap(screenMaxHz: 120, allows40: true), nil, "auto: and only once")
-    session.tick(p95Ms: nil, thermal: 1)
+    session.tick(p95Ms: nil, thermal: 1, measuredFPS: 30)
     fcheckEqual(session.thermalPeak, 1, "auto: the session keeps the thermal peak")
     fcheckEqual(session.nominalSeconds, A.windowSeconds, "auto: nominal seconds counted")
+
+    var startup = AutoTuneLogic.Session()
+    for _ in 0..<A.coolSecondsToStepUp { startup.tick(p95Ms: nil, thermal: 0) }
+    startup.tick(p95Ms: nil, thermal: 3)
+    startup.tick(p95Ms: 12, thermal: 3, nativeFPS: 0, measuredFPS: 60)
+    startup.tick(p95Ms: 12, thermal: 2, measuredFPS: .nan)
+    fcheckEqual(startup.nominalSeconds, 0, "auto: startup cannot raise render scale")
+    fcheckEqual(startup.thermalPeak, 0, "auto: boot, frozen and invalid intervals cannot lower render scale")
+    fcheck(startup.p95Samples.isEmpty, "auto: delayed GPU work cannot turn a freeze into play")
+    startup.tick(p95Ms: nil, thermal: 0, measuredFPS: 30)
+    startup.tick(p95Ms: nil, thermal: 2, measuredFPS: 30)
+    fcheckEqual(startup.nominalSeconds, 1, "auto: present-only play counts toward recovery")
+    fcheckEqual(startup.thermalPeak, 2, "auto: present-only play still records heat")
+
+    for slow in [0, 6, 7, 30, 31, 60] {
+        var measured = AutoTuneLogic.Session()
+        for _ in 0..<60 { measured.tick(p95Ms: nil, thermal: 0, nativeFPS: 12) }
+        measured.tick(p95Ms: .infinity, thermal: 0, nativeFPS: 12)
+        fcheck(measured.p95Samples.isEmpty, "auto: missing and invalid GPU readings do not vote")
+        for n in 0..<60 { measured.tick(p95Ms: 10, thermal: 0, nativeFPS: n < slow ? 24 : 30, measuredFPS: 60) }
+        fcheckEqual(measured.takeCap(screenMaxHz: 120, allows40: true), slow <= 6 ? 60 : nil, "auto: defer ambiguous low native rates, ignoring generated output")
+        if slow > 6 {
+            for _ in 0..<60 { measured.tick(p95Ms: 12, thermal: 0, nativeFPS: 60) }
+            fcheckEqual(measured.p95Samples.count, A.windowSeconds, "auto: bounded deferred window")
+            fcheckEqual(measured.takeCap(screenMaxHz: 120, allows40: true), 60, "auto: recover after a low-fps cutscene")
+        }
+    }
+    var saturated = AutoTuneLogic.Session()
+    for _ in 0..<60 { saturated.tick(p95Ms: 26, thermal: 0, nativeFPS: 24) }
+    fcheckEqual(saturated.takeCap(screenMaxHz: 120, allows40: true), 30, "auto: GPU saturation still supports a lower cap")
+    var midRate = AutoTuneLogic.Session()
+    for _ in 0..<60 { midRate.tick(p95Ms: 18, thermal: 0, nativeFPS: 24, measuredFPS: 48) }
+    fcheckEqual(midRate.takeCap(screenMaxHz: 120, allows40: true), nil, "auto: uncertain 40 fps is deferred too")
+    for _ in 0..<54 { midRate.tick(p95Ms: 18, thermal: 0, nativeFPS: 40) }
+    fcheckEqual(midRate.takeCap(screenMaxHz: 120, allows40: true), 40, "auto: replacing old low readings unlocks 40 fps")
+    for _ in 0..<60 { midRate.tick(p95Ms: 28, thermal: 1, nativeFPS: 24) }
+    fcheckEqual(midRate.takeCap(screenMaxHz: 120, allows40: true), nil, "auto: decision stays one-shot after a deferred window")
+    fcheckEqual(midRate.thermalPeak, 1, "auto: later play can still affect scale after a cap decision")
 }
 
 private func testProfileFixRules() {
