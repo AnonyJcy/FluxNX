@@ -246,7 +246,7 @@ By hand, the way releases are made since 0.2.2:
 `apps.json` can also be updated from the IPA on disk:
 
 ```bash
-python3 -I scripts/update-source.py --repo AnonyJcy/FluxNX --tag v1.0.1 --ipa dist/release/Switch-Play-1.0.1.ipa
+python3 -I scripts/update-source.py --repo AnonyJcy/FluxNX --tag v1.0.2 --ipa dist/release/Switch-Play-1.0.2.ipa
 python3 -I scripts/update-source.py --validate --require-versions
 ```
 

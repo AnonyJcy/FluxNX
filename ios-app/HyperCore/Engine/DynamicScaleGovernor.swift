@@ -10,21 +10,30 @@ extension Notification.Name {
 
 /// Poll on the existing foreground tick. Hysteresis keeps background prewarm from
 /// restarting as soon as a trim frees a few blocks. A missing reading is not pressure.
+/// Prewarm pauses earlier than active cache/GPU trims so 8 GB devices sitting around
+/// 600-900 MiB do not lock DirectArchive at 8 MiB or trigger periodic trim hitches.
 struct GameMemoryPressure {
+    static let pollInterval: TimeInterval = 5
+    static let trimCooldown: TimeInterval = 60
+    static let pauseBelowBytes = 700 * 1024 * 1024
+    static let resumeAtBytes = 900 * 1024 * 1024
+    static let trimBelowBytes = 550 * 1024 * 1024
+
     private(set) var paused = false
     private var nextPoll: TimeInterval = 0
     private var nextTrim: TimeInterval = 0
 
     mutating func shouldTrim(now: TimeInterval, forcePoll: Bool, available: () -> Int) -> Bool {
         guard forcePoll || now >= nextPoll else { return false }
-        nextPoll = now + 5
+        nextPoll = now + Self.pollInterval
         let bytes = available()
         guard bytes > 0 else { return false }
-        if bytes >= 1100 * 1024 * 1024 { paused = false }
-        guard bytes < 900 * 1024 * 1024 else { return false }
+        if bytes >= Self.resumeAtBytes { paused = false }
+        guard bytes < Self.pauseBelowBytes else { return false }
         paused = true
+        guard bytes < Self.trimBelowBytes else { return false }
         guard now >= nextTrim else { return false }
-        nextTrim = now + 30
+        nextTrim = now + Self.trimCooldown
         return true
     }
 }
@@ -209,9 +218,15 @@ final class DynamicScaleGovernor {
         return autoTune
     }
 
-    func step(p95Ms: Double?, thermal: ProcessInfo.ThermalState, nativeFPS: Double? = nil, measuredFPS: Double? = nil) {
+    func step(
+        p95Ms: Double?,
+        thermal: ProcessInfo.ThermalState,
+        autoTuneP95Ms: Double? = nil,
+        nativeFPS: Double? = nil,
+        measuredFPS: Double? = nil
+    ) {
         if autoTune != nil, !isBackgrounded {
-            autoTune?.tick(p95Ms: p95Ms, thermal: thermal.rawValue, nativeFPS: nativeFPS, measuredFPS: measuredFPS)
+            autoTune?.tick(p95Ms: autoTuneP95Ms, thermal: thermal.rawValue, nativeFPS: nativeFPS, measuredFPS: measuredFPS)
         }
         guard coolBoostEnabled, !isBackgrounded else { return }
 

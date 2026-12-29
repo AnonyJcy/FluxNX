@@ -856,6 +856,20 @@ private func testDynamicScaleGovernor() {
     checkEqual(gov.stage, .nominal, "0.80 * budget stays nominal")
     check(!gov.isGPUBound, "0.80 * budget is not GPU bound")
 
+    // Rolling p95 drives CoolBoost; single-second autoTuneP95Ms feeds AutoTune without tripping CoolBoost.
+    TestState.effectiveSettings = ["coolboost": "balanced", "auto_tune": "1", "fps": "30"]
+    gov.configure(gameID: "0100000000010000")
+    gov.step(p95Ms: 25.5 * 0.80, thermal: .nominal, autoTuneP95Ms: 25.5 * 0.95, nativeFPS: 30, measuredFPS: 30)
+    checkEqual(gov.stage, .nominal, "single-second autoTune spike does not trip CoolBoost")
+    check(!gov.isGPUBound, "CoolBoost evaluates rolling p95Ms, not autoTuneP95Ms")
+    check(gov.autoTune != nil, "auto_tune=1 creates an AutoTune session")
+    checkEqual(gov.autoTune?.p95Samples ?? [], [25.5 * 0.95], "AutoTune records the single-second interval p95")
+    gov.step(p95Ms: 25.5 * 0.80, thermal: .nominal, autoTuneP95Ms: nil, nativeFPS: 30, measuredFPS: 30)
+    checkEqual(gov.autoTune?.p95Samples ?? [], [25.5 * 0.95], "nil interval p95 does not fall back to rolling p95 for AutoTune")
+    TestState.effectiveSettings = ["coolboost": "balanced", "fps": "30"]
+    gov.configure(gameID: "0100000000010000")
+    TestState.warmPauseCalls = []
+
     gov.step(p95Ms: 25.5 * 0.86, thermal: .nominal)
     checkEqual(gov.stage, .preventive, "0.86 * budget triggers preventive")
     check(gov.isGPUBound, "0.86 * budget sets isGPUBound")
@@ -898,8 +912,8 @@ private func testDynamicScaleGovernor() {
     gov.step(p95Ms: 10.0, thermal: .nominal)
     checkEqual(gov.stage, .nominal, "backoff reset confirmed: recovers at tick 60")
 
-    // 5. Low-memory trim guard: avail == 0 does NOT trim; 8 GB + 0 < avail < 900 MiB trims(32) + dm_gfx_memtrim() async;
-    // 12 GB + avail < 900 MiB does NOT trim.
+    // 5. Low-memory trim guard: avail == 0 does NOT trim; 8 GB + 550..700 MiB pauses warm only;
+    // 8 GB + 0 < avail < 550 MiB trims(32) + dm_gfx_memtrim() async; 12 GB never trims.
     func snapshotTrim() -> ([Int32], Int) {
         TestState.lock.lock()
         defer { TestState.lock.unlock() }
@@ -931,6 +945,17 @@ private func testDynamicScaleGovernor() {
     gov.stop()
     gov.configure(gameID: "0100000000010000")
     resetTrim()
+    TestState.availableMemoryBytes = 600 * 1024 * 1024
+    TestState.warmPauseCalls = []
+    gov.step(p95Ms: 10.0, thermal: .nominal)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    checkEqual(TestState.warmPauseCalls, [1], "8 GB: 600 MiB pauses background compilation")
+    checkEqual(snapshotTrim().0, [], "8 GB: 600 MiB does not lock DirectArchive at 8 MiB")
+    checkEqual(snapshotTrim().1, 0, "8 GB: 600 MiB does not call dm_gfx_memtrim")
+
+    gov.stop()
+    gov.configure(gameID: "0100000000010000")
+    resetTrim()
     TestState.availableMemoryBytes = 500 * 1024 * 1024
     TestState.warmPauseCalls = []
     gov.step(p95Ms: 10.0, thermal: .nominal)
@@ -941,8 +966,8 @@ private func testDynamicScaleGovernor() {
     gov.step(p95Ms: 10.0, thermal: .fair)
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     checkEqual(TestState.warmPauseCalls, [1], "a second pause reason does not duplicate the host call")
-    checkEqual(snapshotTrim().0, [32], "8 GB: 0 < avail < 900 MiB calls trim(32) async")
-    checkEqual(snapshotTrim().1, 1, "8 GB: 0 < avail < 900 MiB calls dm_gfx_memtrim() async")
+    checkEqual(snapshotTrim().0, [32], "8 GB: 0 < avail < 550 MiB calls trim(32) async")
+    checkEqual(snapshotTrim().1, 1, "8 GB: 0 < avail < 550 MiB calls dm_gfx_memtrim() async")
 
     // A Quit tears the host down after the trim was queued: dm_gfx_memtrim is not called (G-1.23). The queued block waits on
     // TestState.lock (held here) inside ibuilder_direct_trim_cache, so the teardown deterministically lands between queue and call.
@@ -1012,8 +1037,8 @@ private func testDynamicScaleGovernor() {
     TestState.availableMemoryBytes = 500 * 1024 * 1024
     gov.step(p95Ms: 10.0, thermal: .fair)
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-    checkEqual(snapshotTrim().0, [], "12 GB: avail < 900 MiB does not call trim(32)")
-    checkEqual(snapshotTrim().1, 0, "12 GB: avail < 900 MiB does not call dm_gfx_memtrim")
+    checkEqual(snapshotTrim().0, [], "12 GB: avail < 550 MiB does not call trim(32)")
+    checkEqual(snapshotTrim().1, 0, "12 GB: avail < 550 MiB does not call dm_gfx_memtrim")
     TestState.physicalMemoryBytes = 8 * 1024 * 1024 * 1024
 
     // 6. Background/foreground notifications
@@ -6683,8 +6708,13 @@ private func testStatesAfterAGameABuildOrARefusal() {
     checkOrder(publish, "if presents > lastPresentCount { presentedSeconds += 1 }", "lastPresentCount = presents\n",
                "count only intervals with new presents before updating the baseline")
     let stop = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "func stop() {", to: "private func stopTimer()")
+    let bg = hyperCoreSourceSlice("Engine/PerfLog.swift", from: "func setBackgrounded(_ value: Bool)", to: "// MARK: - Samples")
     check(!stop.contains("tick()") && stop.contains("stopTimer()"), "quit never counts a fractional interval as another second")
     check(!tick.contains("autoTuneWrite") && tick.contains("pendingCap = DynamicScaleGovernor.shared.takeAutoTuneCap()"), "the timer defers the next-launch settings")
+    check(tick.contains("p95Ms: rollingP95") && tick.contains("autoTuneP95Ms: intervalP95"),
+          "CoolBoost uses rolling p95 while AutoTune uses the per-second interval p95")
+    check(bg.contains("interval = GPUInterval([])") && bg.contains("count = 0") && bg.contains("mean = nil") && bg.contains("p95 = nil") && bg.contains("source = \"none\""),
+          "foreground resume clears published GPU stats alongside the sample ring")
     checkOrder(stop, "flushSessionSnapshot(sync: true)", "GameSettingsFile.autoTuneWriteCap(", "history precedes next-launch FPS writes")
     checkOrder(stop, "context.changedDuringPlay != true", "GameSettingsFile.autoTuneWriteScale(", "manual edits take priority over auto tuning")
 

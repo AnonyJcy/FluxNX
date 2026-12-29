@@ -126,6 +126,8 @@ final class PerfMeter: ObservableObject {
         p95 = nil
         source = "none"
         thermal = ProcessInfo.processInfo.thermalState
+        warning = warningLine()
+        warningLog = warningLine(log: true)
         try? FileManager.default.createDirectory(
             at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         // A run appends to the file: the previous run's lines are evidence, not noise.
@@ -267,6 +269,7 @@ final class PerfMeter: ObservableObject {
         guard !value else { return }
         needsBaseline = true
         frameRate = FrameRateCounter(startedAt: ProcessInfo.processInfo.systemUptime)
+        interval = GPUInterval([])
         liveFps = nil
         liveFrameMs = []
         lock.lock()
@@ -274,6 +277,13 @@ final class PerfMeter: ObservableObject {
         sampleCount = 0
         sources.removeAll()
         lock.unlock()
+        count = 0
+        mean = nil
+        p95 = nil
+        source = "none"
+        thermal = ProcessInfo.processInfo.thermalState
+        warning = warningLine()
+        warningLog = warningLine(log: true)
     }
 
     // MARK: - Samples
@@ -317,8 +327,16 @@ final class PerfMeter: ObservableObject {
     private func tick() {
         guard started, !backgrounded else { return }
         publish()
-        let activeP95 = (liveFps ?? 0) > 0 ? interval.p95 : nil
-        DynamicScaleGovernor.shared.step(p95Ms: activeP95, thermal: thermal, nativeFPS: frameRate.nativeFPS, measuredFPS: liveFps)
+        let active = (liveFps ?? 0) > 0
+        let rollingP95 = active ? p95 : nil
+        let intervalP95 = active ? interval.p95 : nil
+        DynamicScaleGovernor.shared.step(
+            p95Ms: rollingP95,
+            thermal: thermal,
+            autoTuneP95Ms: intervalP95,
+            nativeFPS: frameRate.nativeFPS,
+            measuredFPS: liveFps
+        )
         if pendingCap == nil { pendingCap = DynamicScaleGovernor.shared.takeAutoTuneCap() }
         append(event: nil)
         ticksSinceSave += 1

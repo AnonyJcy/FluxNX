@@ -280,8 +280,8 @@ struct SettingsHome: View {
     }
 
     private var aboutBrandCard: some View {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.2"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
         return GroupCard {
             HStack(spacing: 14) {
                 if let img = UIImage(named: "BrandMark") {

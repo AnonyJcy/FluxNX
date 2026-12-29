@@ -171,15 +171,19 @@ private func testGameMemoryPressure() {
     func poll(_ time: Double, _ mib: Int, force: Bool = false) -> Bool {
         pressure.shouldTrim(now: time, forcePoll: force) { mib * 1024 * 1024 }
     }
-    fcheck(!poll(0, 900) && !pressure.paused, "memory: healthy boundary")
+    fcheck(!poll(0, 700) && !pressure.paused, "memory: healthy boundary")
     fcheck(!poll(4, 500) && !pressure.paused, "memory: polls are spaced")
-    fcheck(poll(5, 899) && pressure.paused, "memory: pressure alone pauses the tail")
-    fcheck(!poll(6, 500, force: true), "memory: thermal transition does not bypass trim cooldown")
-    fcheck(!poll(11, 1000) && pressure.paused, "memory: hysteresis")
-    fcheck(!poll(16, 0) && pressure.paused, "memory: unavailable reading cannot release the hold")
-    fcheck(!poll(21, 1100) && !pressure.paused, "memory: recover with headroom")
-    fcheck(!poll(30, 500) && pressure.paused, "memory: pause without repeated trim")
-    fcheck(poll(35, 500), "memory: persistent pressure can trim again")
+    fcheck(!poll(5, 699) && pressure.paused, "memory: moderate pressure pauses prewarm without trimming caches")
+    fcheck(!poll(10, 550) && pressure.paused, "memory: trim boundary stays prewarm-only")
+    fcheck(poll(15, 549) && pressure.paused, "memory: deep pressure triggers trim")
+    fcheck(!poll(16, 400, force: true), "memory: thermal transition does not bypass trim cooldown")
+    fcheck(!poll(21, 899) && pressure.paused, "memory: hysteresis holds prewarm pause until headroom returns")
+    fcheck(!poll(26, 0) && pressure.paused, "memory: unavailable reading cannot release the hold")
+    fcheck(!poll(31, 900) && !pressure.paused, "memory: recover with headroom")
+    fcheck(!poll(40, 650) && pressure.paused, "memory: returning to moderate band pauses again without trimming")
+    fcheck(!poll(45, 500) && pressure.paused, "memory: cooldown blocks repeated trim within 60 s")
+    fcheck(!poll(70, 500) && pressure.paused, "memory: still within 60 s trim cooldown")
+    fcheck(poll(75, 500) && pressure.paused, "memory: persistent deep pressure can trim again after 60 s")
 }
 
 private func testLiveSessionStats() {
