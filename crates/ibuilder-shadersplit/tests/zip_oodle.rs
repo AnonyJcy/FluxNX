@@ -60,7 +60,12 @@ fn kingdom_come_s_paks_are_read() {
     // without a decoder the split ends, and says what it needs (`is_oodle_error`)
     let why = split(pak, None).err().unwrap();
     assert!(
-        why.starts_with("unsupported container: Oodle (zip member Shaders/a.bin"),
+        why.starts_with("unsupported container: Oodle (zip member Shaders/a.bin")
+            || why.starts_with("unsupported container: Oodle (zip member Objects/A/b.cgf"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(", method 15): requires an Oodle decoder"),
         "{why}"
     );
 }

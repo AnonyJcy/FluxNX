@@ -147,12 +147,13 @@ jobs:
           fi
           # A release binary cannot include local patch or bridge changes. Never
           # generate a matching receipt for a different set of sources.
-          [ "$(git rev-parse HEAD:engine-patches-next)" = "$ENGINE_IPA_PATCH_TREE" ] &&
-          [ "$(git rev-parse HEAD:shader-bridge)" = "$ENGINE_IPA_BRIDGE_TREE" ] &&
-          [ "$(git rev-parse HEAD:scripts/build-shader-bridge.sh)" = "$ENGINE_IPA_BRIDGE_SCRIPT" ] &&
-          git diff --quiet HEAD -- engine-patches-next shader-bridge scripts/build-shader-bridge.sh || {
-            echo "::error::engine sources differ from the pinned upstream release; rebuild and pin matching engine inputs"; exit 1;
-          }
+          if ! [ "$(git rev-parse HEAD:engine-patches-next)" = "$ENGINE_IPA_PATCH_TREE" ] ||
+             ! [ "$(git rev-parse HEAD:shader-bridge)" = "$ENGINE_IPA_BRIDGE_TREE" ] ||
+             ! [ "$(git rev-parse HEAD:scripts/build-shader-bridge.sh)" = "$ENGINE_IPA_BRIDGE_SCRIPT" ] ||
+             ! git diff --quiet HEAD -- engine-patches-next shader-bridge scripts/build-shader-bridge.sh; then
+            echo "::error::engine sources differ from the pinned upstream release; rebuild and pin matching engine inputs"
+            exit 1
+          fi
           echo "Extracting verified engine from Absenti/iBuilder v${ENGINE_IPA_VERSION}"
           DL="$PWD/target/deps/dl"; mkdir -p "$DL"
           IPA_URL="https://github.com/Absenti/iBuilder/releases/download/v${ENGINE_IPA_VERSION}/iBuilder-${ENGINE_IPA_VERSION}.ipa"
@@ -165,10 +166,11 @@ jobs:
           APP_X="$X/Payload/HyperCore.app"
           CHAIN="$(plutil -extract shader_chain raw "$APP_X/HyperBuild.plist")"
           [ "$CHAIN" = "$RUST_CHAIN" ] || { echo "::error::base IPA shader_chain '$CHAIN' != scripts/rust-shader-chain.txt '$RUST_CHAIN'"; exit 1; }
-          [ -s "$APP_X/dm/host/hooks.c" ] && [ -s "$APP_X/dm/games/settings.tsv" ] &&
-          compgen -G "$APP_X/dm/games/*/pso_manifest.tsv.gz" > /dev/null || {
-            echo "::error::missing host hooks, game settings or offline pipeline lists"; exit 1;
-          }
+          if ! [ -s "$APP_X/dm/host/hooks.c" ] || ! [ -s "$APP_X/dm/games/settings.tsv" ] ||
+             ! compgen -G "$APP_X/dm/games/*/pso_manifest.tsv.gz" > /dev/null; then
+            echo "::error::missing host hooks, game settings or offline pipeline lists"
+            exit 1
+          fi
           cp "$APP_X/host-prebuilt.dylib" "$PWD/dist/host-next/host-prebuilt-loadable-ios.dylib"
           # Reuse engine patch manifest for this exact base release's untouched engine-patches-next/.
           {

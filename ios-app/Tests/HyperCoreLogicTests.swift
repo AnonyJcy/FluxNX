@@ -7871,7 +7871,7 @@ private func testLaunchGameAndQuitC2() {
         try! fm.createDirectory(at: marker, withIntermediateDirectories: true)
         check(!GpuArchivePrepLogic.armPrecompile(gameDir: game, clearExisting: true, currentOS: "Version 26.2"), "marker failure reported")
         check(!GpuArchivePrepLogic.inspect(gameDir: game).armed, "a marker directory is not an armed request")
-        check(GpuArchivePrepLogic.consumeArmedPrecompile(gameDir: game).isEmpty, "no overrides from a failed marker")
+        check(GpuArchivePrepLogic.armedPrecompile(gameDir: game).isEmpty, "no overrides from a failed marker")
         GpuArchivePrepLogic.cancelPrecompile(gameDir: game)
         check(fm.fileExists(atPath: marker.path), "cancelling never removes a directory")
         checkEqual(GpuArchivePrepLogic.inspect(gameDir: game, currentOS: "Version 26.2").archiveFiles, 6, "failed arm leaves every archive intact")
