@@ -550,10 +550,8 @@ final class ConsoleGamepadAdapter {
         isRunning = false
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
+        // Never clear a game's handler on a pad this adapter did not attach.
         for pad in attached {
-            pad.physicalInputProfile.valueDidChangeHandler = nil
-        }
-        for pad in GCController.controllers() {
             pad.physicalInputProfile.valueDidChangeHandler = nil
         }
         attached.removeAll()

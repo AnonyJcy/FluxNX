@@ -14,6 +14,7 @@ final class PickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
     private var onPick: (([URL], [String]) -> Void)?
     private var onCancel: (() -> Void)?
     private weak var presented: UIDocumentPickerViewController?
+    private var waitingToPresent = false
     private var copied = false
 
     /// The picker's mode follows the signature.  `asCopy: false` asks `fileproviderd` for a sandbox
@@ -22,6 +23,7 @@ final class PickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
     /// such as FlareStore's.  In that case the picker is opened in copy mode instead of failing
     /// silently, and the copy is triaged at once by `IncomingFileRouter`.
     func present(onPick: @escaping ([URL], [String]) -> Void, onCancel: @escaping () -> Void) {
+        guard !waitingToPresent else { onCancel(); return }
         if let p = presented, p.presentingViewController == nil {
             let prevCancel = self.onCancel
             finish()
@@ -47,14 +49,19 @@ final class PickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
         picker.allowsMultipleSelection = true
         presented = picker
         // A copy-mode confirmation dialog may still be animating out.
-        if !TopPresenter.presentWhenReady({ _ in picker }) {
+        waitingToPresent = true
+        TopPresenter.presentWhenReady({ _ in
+            self.waitingToPresent = false
+            return picker
+        }, otherwise: {
             PickerLog.shared.add("aucun contrôleur pour présenter le sélecteur")
-            finish()
+            self.finish()
             onCancel()
-        }
+        })
     }
 
     private func finish() {
+        waitingToPresent = false
         presented = nil
         onPick = nil
         onCancel = nil
@@ -79,6 +86,13 @@ final class PickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
                 if lower.hasSuffix(".shaders.tar") || ShaderPackNames.isUnfinishedPackName(adopted.lastPathComponent) {
                     PickerLog.shared.add("copie adoptée (pack de shaders) → \(adopted.lastPathComponent)")
                     ready.append(adopted)
+                    continue
+                }
+                // Report unsupported copies with the rest of the batch, not over the closing picker.
+                guard IncomingFileRouter.isSupportedGameCopy(adopted) else {
+                    PickerLog.shared.add("copie d'un fichier qui n'est pas un jeu → \(adopted.lastPathComponent)")
+                    failures.append(String(localized: "Fichier non pris en charge : \(adopted.lastPathComponent)"))
+                    TemporaryImportCleanup.discard(adopted)
                     continue
                 }
                 let kept = try TemporaryImportCleanup.keepInGames(adopted)

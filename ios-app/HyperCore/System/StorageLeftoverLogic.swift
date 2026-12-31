@@ -8,6 +8,10 @@ enum StorageLeftoverLogic {
     /// A half-written slot (`slots/.<id>.tmp`) this old is not being written.
     static let slotTmpMinAge: TimeInterval = 3600
 
+    /// The folders of Documents a stopped job leaves: the framework's re-assembly, its new signature (« Re-signer le jeu »: the launch has already put back what it had moved aside), the copy
+    /// the Oodle decoder was loaded from.
+    static let documentsStaging: Set<String> = [".reassembly", ".resign", ".oodle-load"]
+
     /// Where an entry lies: directly in Documents, or directly in `games/`.
     enum Place { case documents, games }
 
@@ -27,7 +31,7 @@ enum StorageLeftoverLogic {
             // the framework re-assembly's staging (`assemble::reassemble_from_flat`), otherwise removed only by the next re-assembly; the copy of the
             // framework the Oodle decoder was loaded from (`oodle::load_copy`), otherwise removed only by the next build (100–300 MB once the clone
             // diverged). A copy still mapped by this session may go too: dyld keeps its pages, and a later copy of the same build is the same image
-            return (name == ".reassembly" || name == ".oodle-load") && age() > stagingMinAge
+            return documentsStaging.contains(name) && age() > stagingMinAge
         }
     }
 
@@ -40,17 +44,18 @@ enum StorageLeftoverLogic {
         return (tid, isWork)
     }
 
+    /// The folders directly in `dir`, the hidden ones left out.
+    static func subfolders(_ dir: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
+    }
+
     /// Every shader folder of the disk: `shaders/<profile>/<TID>[.work]` and the older `shaders/<TID>[.work]`.
     static func shaderFolders(in shadersRoot: URL) -> [(url: URL, tid: String, isWork: Bool)] {
-        let fm = FileManager.default
-        func entries(_ dir: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
-                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
-        }
         var out: [(url: URL, tid: String, isWork: Bool)] = []
-        for top in entries(shadersRoot) {
+        for top in subfolders(shadersRoot) {
             if let o = shaderOwner(top.lastPathComponent) { out.append((top, o.tid, o.isWork)); continue }
-            for u in entries(top) {
+            for u in subfolders(top) {
                 if let o = shaderOwner(u.lastPathComponent) { out.append((u, o.tid, o.isWork)) }
             }
         }
@@ -63,9 +68,22 @@ enum StorageLeftoverLogic {
         !gameFolderExists && (wasBuilt || !otherFileOfGame)
     }
 
+    /// Whether `<TID>.work` holds a staged or previous shader library (`staged/` or `prev/`) awaiting commit or recovery.
+    static func hasPendingLibrary(in workFolder: URL, fm: FileManager = .default) -> Bool {
+        for sub in ["staged", "prev"] {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: workFolder.appendingPathComponent(sub).path, isDirectory: &isDir), isDir.boolValue {
+                return true
+            }
+        }
+        return false
+    }
+
     /// A work folder « Stockage » may delete: what a finished build kept (`kept.split`), or one no build can go on from.
-    static func workIsDeletable(keptSplit: Bool, hasResume: Bool, isExtractionOwner: Bool, killedBuildNoted: Bool) -> Bool {
-        keptSplit || (!hasResume && !isExtractionOwner && !killedBuildNoted)
+    /// Never one holding a pending shader library (`staged/` or `prev/`), even when `kept.split` sits beside it.
+    static func workIsDeletable(keptSplit: Bool, hasResume: Bool, isExtractionOwner: Bool, killedBuildNoted: Bool, hasPendingLibrary: Bool = false) -> Bool {
+        if hasPendingLibrary { return false }
+        return keptSplit || (!hasResume && !isExtractionOwner && !killedBuildNoted)
     }
 
     /// Only work at the two supported levels, never inside a pack. A failed listing cannot rule out a paused build.
@@ -77,7 +95,7 @@ enum StorageLeftoverLogic {
               parent.path == root.path || (parent.deletingLastPathComponent().path == root.path && shaderOwner(parent.lastPathComponent) == nil),
               let entries = try? FileManager.default.contentsOfDirectory(atPath: work.path) else { return false }
         return workIsDeletable(keptSplit: entries.contains("kept.split"), hasResume: entries.contains("resume.json"),
-                               isExtractionOwner: false, killedBuildNoted: false)
+                               isExtractionOwner: false, killedBuildNoted: false, hasPendingLibrary: hasPendingLibrary(in: work))
     }
 
     /// A title missing from a library scan is not proof that its slot is obsolete. Only `BuildSlots` staging is disposable.
@@ -85,5 +103,52 @@ enum StorageLeftoverLogic {
         guard name.hasPrefix("."), name.hasSuffix(".tmp") else { return false }
         let tid = name.dropFirst().dropLast(".tmp".count)
         return tid.count == 16 && tid.allSatisfy(\.isHexDigit) && age() > slotTmpMinAge
+    }
+}
+
+/// Pure decision logic for unwrapping a single top-level directory inside an imported JKSV archive.
+enum JKSVUnwrapLogic {
+    enum Decision: Equatable {
+        case unwrap
+        case keep
+        case rejectOtherGame(String)
+    }
+
+    /// Strips trailing duplicate suffixes such as ` (1)` or ` (2)` while preserving non-numeric tags like ` (Deluxe)`.
+    static func baseZipStem(_ zipStem: String) -> String {
+        var s = zipStem
+        while s.hasSuffix(")") {
+            guard let open = s.lastIndex(of: "("), open > s.startIndex else { break }
+            let before = s.index(before: open)
+            guard s[before] == " " else { break }
+            let inside = s[s.index(after: open)..<s.index(before: s.endIndex)]
+            guard !inside.isEmpty, inside.allSatisfy(\.isNumber) else { break }
+            s = String(s[..<before])
+        }
+        return s
+    }
+
+    /// Decides whether a single top-level directory `dirName` inside an archive named `zipStem` imported into `titleID`
+    /// should be unwrapped, left in place as a legitimate game subfolder, or rejected as another game's backup.
+    static func decision(dirName: String, zipStem: String, titleID: String) -> Decision {
+        if dirName.count == 16, dirName.allSatisfy(\.isHexDigit) {
+            if dirName.caseInsensitiveCompare(titleID) == .orderedSame {
+                return .unwrap
+            }
+            return .rejectOtherGame(dirName.uppercased())
+        }
+        if dirName == "save" {
+            return .keep
+        }
+        if !zipStem.isEmpty {
+            if dirName.caseInsensitiveCompare(zipStem) == .orderedSame {
+                return .unwrap
+            }
+            let base = baseZipStem(zipStem)
+            if !base.isEmpty, base != zipStem, dirName.caseInsensitiveCompare(base) == .orderedSame {
+                return .unwrap
+            }
+        }
+        return .keep
     }
 }

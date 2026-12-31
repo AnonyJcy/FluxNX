@@ -63,6 +63,9 @@ struct ExportedAppsSection: View {
             do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
             reload()
         }
+        .onReceive(NotificationCenter.default.publisher(for: Storage.exportsChanged)) { _ in
+            if shouldScan { reload() }
+        }
     }
 
     private func reload() {

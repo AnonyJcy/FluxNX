@@ -31,7 +31,7 @@ enum SavesSelftest {
             out.append("   check  \(label) \(dots) \(ok ? "OK" : "ÉCHEC")\(detail.isEmpty ? "" : "  (\(detail))")")
         }
 
-        out.append("=== iBuilderNX · selftest des snapshots ===")
+        out.append("=== Switch Play · selftest des snapshots ===")
         out.append("date      \(Saves.humanStamp.string(from: Date()))")
         out.append("app       \(Saves.appVersion) build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?")")
         out.append("appareil  \(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)")

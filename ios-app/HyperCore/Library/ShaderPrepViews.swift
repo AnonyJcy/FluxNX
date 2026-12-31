@@ -11,6 +11,8 @@ struct ShaderPrepSection: View {
     @State private var showQueue = false
     /// the player's choice for the next run; nil: the default (« Début du jeu » when the game has a list for it)
     @State private var scopeChoice: ShaderPrep.Scope?
+    @State private var shownID = ""
+    @State private var seedRevision = 0
 
     private var scope: ShaderPrep.Scope { scopeChoice ?? prep.defaultScope(plan) }
     private var running: Bool { prep.isCurrent(game.id) }
@@ -75,17 +77,15 @@ struct ShaderPrepSection: View {
             if running { progress } else { buttons }
             if !running, let n = prep.notice { Text(n).font(Theme.body(12)).foregroundStyle(Theme.warn) }
             Divider().background(Theme.line)
-            PipelineCacheCenter(gameID: game.id, flags: game.flags, inGameSheet: inGameSheet)
+            PipelineCacheCenter(gameID: game.id, flags: game.flags, inGameSheet: inGameSheet, seedRevision: seedRevision)
                 .id(game.id)
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .fill(Theme.surface)
-                .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
-        )
-        .onAppear {
-            prep.refreshPlan(game.id, force: true)
+        .cardSurface()
+        .onAppear { load() }
+        .onChange(of: game.id) { _, _ in
+            scopeChoice = nil
+            load()
         }
         .onChange(of: chain.runEndCount) { _, _ in
             prep.refreshPlan(game.id, force: true)
@@ -93,12 +93,23 @@ struct ShaderPrepSection: View {
         .sheet(isPresented: $showQueue) { ShaderPrepQueueSheet() }
     }
 
+    private func load() {
+        let asked = game.id
+        shownID = asked
+        prep.refreshPlan(asked, force: true)
+        // The queue may already show another game when a missing list arrives.
+        SeedLists.shared.inBackground(asked, going: "la préparation se fait") {
+            prep.refreshPlan(asked, force: true)
+            if shownID == asked { seedRevision &+= 1 }
+        }
+    }
+
     private var statusLine: String {
         if running {
             return prep.live.state == "paused" ? String(localized: "En pause") : String(localized: "Préparation en cours")
         }
         guard let p = plan else { return String(localized: "Lecture du paquet…") }
-        if let why = p.nothing {
+        if let why = p.nothing.map({ StageTextLogic.nothingToPrepare($0) }) {
             var s = why.prefix(1).uppercased() + why.dropFirst()
             if p.airCount > 0 { s += "\n" + String(localized: "Déjà prêts en AIR (.metallib) : \(grouped(p.airCount))") }
             return s
@@ -186,7 +197,7 @@ struct ShaderPrepSection: View {
                 Text(verbatim: allLabel).tag(ShaderPrep.Scope.all)
             }.pickerStyle(.segmented)
             if scope == .start {
-                Text("Ce que cet appareil a joué et ce que les tests ont vu en premier : l'écran-titre, l'ouverture, le début du jeu. Le reste se compile pendant la partie.")
+                Text("Ce que cet appareil a joué et ce que les tests ont vu en premier : l'écran-titre, l'ouverture, le début du jeu. Le reste se compile au lancement du jeu ou pendant la partie.")
                     .font(Theme.body(11)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -484,11 +495,7 @@ struct ShaderPrepBuildCard: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                        .fill(Theme.surface)
-                        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
-                )
+                .cardSurface()
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("build-shader-prep")

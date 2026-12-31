@@ -948,7 +948,10 @@ fn verify_nsz(
         {
             return Err(Error::Bad(format!("{}: PFS0 entry mismatch", plan.name)));
         }
-        next = e.end();
+        next = e
+            .offset
+            .checked_add(e.size)
+            .ok_or_else(|| Error::Bad("PFS0 entry size overflow".into()))?;
         let ncz = match &plan.nca {
             Some(p) => Some((verify_ncz_metadata(out, e, p, block_exp)?, p)),
             None => None,

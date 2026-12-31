@@ -75,22 +75,35 @@ enum ExplicitRowsLogic {
         return overrides + ["DM_PRESET", "PRESET"]
     }
 
-    /// Only undo graphics rows the shortcut actually changed. Empty means the old
-    /// value was inherited, not an explicit override of the current profile.
+    /// Graphics-only shortcut used by older callers.
     static func heatEdits(shadows: Bool, trilinear: Bool) -> [String: String] {
-        var edits: [String: String] = [:]
-        if shadows { edits["skip_shadows"] = "rate2" }
-        if trilinear { edits["no_trilinear"] = "1" }
-        return edits
+        let edits = HeatReduceLogic.rows(thermalCap: nil, heatGears: nil, skipShadows: nil, noTrilinear: nil,
+                                         shadows: shadows, trilinear: trilinear)
+        return Dictionary(uniqueKeysWithValues: edits.map { ($0.key, $0.value) })
     }
 
+    /// Ask the shortcut for every possible edit, including restored thermal protections.
+    /// Only undo rows it recorded and the player hasn't changed. Empty means inherited.
     static func undoHeat(_ rows: [(String, String)], previous: [String: String]) -> [(String, String)] {
         var result = rows
-        for (key, applied) in heatEdits(shadows: true, trilinear: true) {
+        let edits = HeatReduceLogic.rows(thermalCap: "0", heatGears: "0", skipShadows: nil, noTrilinear: nil,
+                                         shadows: true, trilinear: true)
+        for (key, applied) in edits {
             guard let old = previous[key], result.first(where: { $0.0 == key })?.1 == applied else { continue }
             result.removeAll { $0.0 == key }
             if !old.isEmpty { result.append((key, old)) }
         }
         return result
+    }
+}
+
+/// Which row of settings.tsv a key is read from (pure).
+enum SettingsRowLogic {
+    /// The core and `Saves.activeUser` take the first row of the file, whichever of a key's two names it has (`older`); for the account (`user`), the
+    /// first that names one of the eight slots. A newer name below an older one must not be what the card shows.
+    static func value(_ rows: [(String, String)], key: String, older: String?) -> String? {
+        rows.first { name, v in
+            (name == key || name == older) && (key != "user" || (v.count == 1 && ("1"..."8").contains(v)))
+        }?.1
     }
 }

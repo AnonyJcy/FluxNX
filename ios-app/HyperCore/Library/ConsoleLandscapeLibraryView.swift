@@ -24,6 +24,7 @@ struct ConsoleLandscapeLibraryView: View {
     @Environment(\.displayScale) private var displayScale
     @AppStorage("libraryFocusID") private var persistedFocusID = ""
     @State private var selectedID: String?
+    @State private var showLastRunLog = false
 
     private var activeFilter: LibraryView.LibraryFilter {
         LibraryView.LibraryFilter(rawValue: coordinator.libraryFilterRaw) ?? .all
@@ -36,17 +37,7 @@ struct ConsoleLandscapeLibraryView: View {
     private var isPadIdiom: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     private var filteredItems: [ShelfItem] {
-        let filter = activeFilter
-        let filtered = items.filter { item in
-            guard !item.isCompanion else { return false }
-            switch filter {
-            case .all: return true
-            case .ready: return item.state == .built
-            case .switch2: return item.kind == "NUP" || (item.titleId?.uppercased().hasPrefix("04") ?? false)
-            case .unbuilt: return item.state == .notBuilt || item.state == .paused
-            }
-        }
-        return Shelf.sort(filtered, by: sortMode)
+        LibraryView.shown(items.filter { !$0.isCompanion }, filter: activeFilter, search: "", sort: sortMode)
     }
 
     private var current: ShelfItem? {
@@ -118,6 +109,8 @@ struct ConsoleLandscapeLibraryView: View {
                         .padding(.horizontal, metrics.topBarHorizontalPadding)
                         .padding(.top, metrics.topBarTopPadding)
 
+                    PreparingBanner(games: GamesFolder.shared)
+                        .padding(.horizontal, metrics.topBarHorizontalPadding)
                     ResumeBanner()
                         .padding(.horizontal, metrics.topBarHorizontalPadding)
 
@@ -129,7 +122,10 @@ struct ConsoleLandscapeLibraryView: View {
                             .padding(.vertical, 8)
                             .glassEffect(.regular.interactive(), in: Capsule())
                             .padding(.horizontal, 24)
-                            .onTapGesture { shelf.notice = nil }
+                            .onTapGesture {
+                                if notice == shelf.lastRunNotice { showLastRunLog = true }
+                                shelf.notice = nil
+                            }
                             .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     }
                 }
@@ -163,7 +159,16 @@ struct ConsoleLandscapeLibraryView: View {
             if let v = await LaunchRecovery.run(library: library, chain: chain, queue: queue, shelf: shelf),
                ResumeBuild.shared.note == nil, shelf.notice == nil {
                 shelf.notice = v.notice
+                shelf.lastRunNotice = v.notice
             }
+        }
+        .sheet(isPresented: $showLastRunLog) { BuildLogSheet().environmentObject(chain) }
+        // The game may finish dismissing after the library reappears. Reuse the root's
+        // adapter rather than installing a second set of per-button callbacks.
+        .onReceive(NotificationCenter.default.publisher(for: OverlayGamepadMonitor.released)) { _ in
+            guard shelf.playing == nil, tab == .library else { return }
+            coordinator.startAdapter()
+            wireCoordinatorHooks()
         }
         .onChange(of: selectedID) { _, id in
             if let id, !id.isEmpty {
@@ -338,13 +343,14 @@ struct ConsoleLandscapeLibraryView: View {
                 .font(Theme.display(isPadIdiom ? 20 : 17, .semibold))
                 .foregroundStyle(Color.white.opacity(0.75))
             Button {
-                tab = .build
+                guard coordinator.allowsDirectPress() else { return }
+                shelf.addFile(library: library)
             } label: {
                 Label(ConsoleStrings.addGame, systemImage: "plus")
             }
             .buttonStyle(ConsolePrimaryPillStyle())
             .consoleTarget("lib.emptyAdd", layer: .library, radius: 24) {
-                tab = .build
+                shelf.addFile(library: library)
             }
         }
     }
@@ -503,7 +509,7 @@ struct ConsoleLandscapeLibraryView: View {
             }
 
         case .downloading:
-            let canCancel = sources.downloads[item.remote?.id ?? ""]?.cancellable ?? false
+            let canCancel = sources.downloads[item.remote?.id ?? ""] != nil
             let canPause = item.remote.map(sources.canPause) ?? false
             let isPausing = item.remote.map(sources.isPausing) ?? false
             HStack(spacing: 8) {
@@ -540,7 +546,7 @@ struct ConsoleLandscapeLibraryView: View {
     }
 
     private func triggerPrimary(for cur: ShelfItem) {
-        guard AppActions.keysAreFree, shelf.preparing == nil else { return }
+        guard AppActions.keysAreFree, shelf.preparing == nil, shelf.playing == nil else { return }
         switch cur.state {
         case .built where !chain.running && DeviceCompat.canRun:
             shelf.play(cur)

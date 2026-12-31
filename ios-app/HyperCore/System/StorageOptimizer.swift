@@ -15,9 +15,7 @@ import SwiftUI
 ///  * the shader work folders of builds nobody can resume any more (`shaders/…/<id>.work` of a game other than the paused build's, or of a game no longer there);
 ///  * what an interrupted copy or swap left behind (`*.part` that no transfer is writing and that is not fresh, `.restauration-*`, `.slot-trash`) under Documents and `games/`,
 ///    and, as old as such a `.part`, a DLC import's staging (`games/.dlc-import-*`) and a re-assembly's (`Documents/.reassembly`);
-///  * an unfinished kept build (`slots/<id>` without `COMPLETE`) of a game that is no longer in the library, and a half-written slot (`slots/.<id>.tmp`);
-///    a whole slot only when its game is neither in the library nor in `games/` on the disk, and never the active game's (a deleted game's slot goes
-///    with it, `BuildSlots.remove`, but not one kept before that rule nor one whose game folder was deleted from Fichiers);
+///  * an abandoned half-written slot (`slots/.<id>.tmp`), never a kept build, even if a library scan misses the game;
 ///  * the automatic snapshots the retention policy no longer keeps (`SaveVault.retained`: all from 24 h, one a day for 2 weeks, one a week after; it
 ///    already runs after each automatic snapshot and at launch, this is the safety net); snapshots the person made or pinned, and the ones taken before
 ///    a restore, an import or a deletion, are never touched.
@@ -44,7 +42,7 @@ enum StorageOptimizer {
         let slot: Int64
         /// `extract/` is this game's (the profile it holds says so)
         let ownsExtraction: Bool
-        /// The active game's slot is an APFS clone of the files in Documents (`BuildSlots.captureActive`, copy-on-write): the blocks are the
+        /// The active game's slot is an APFS clone of the files in Documents (`BuildSlots.captureAfterBuild`, copy-on-write): the blocks are the
         /// extraction's, counted once under « Extraction (partagée) », so the slot's size is shown but not added to the game's total.
         var slotSharesExtraction: Bool { ownsExtraction && slot > 0 }
         var total: Int64 { file + shaders + saves + snapshots + (slotSharesExtraction ? 0 : slot) }
@@ -62,27 +60,12 @@ enum StorageOptimizer {
         var folders: [URL] = []
         var files: [URL] = []
         var oldSnapshots: [Saves.Snapshot] = []
-        var knownGameIDs: Set<String> = []
         var bytes: Int64 = 0
         var isEmpty: Bool { folders.isEmpty && files.isEmpty && oldSnapshots.isEmpty }
         var count: Int { folders.count + files.count + oldSnapshots.count }
     }
 
     // MARK: Measuring (off the main thread: the walks are big)
-
-    nonisolated private static func size(_ url: URL) -> Int64 {
-        let fm = FileManager.default
-        var dir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &dir) else { return 0 }
-        if !dir.boolValue { return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
-        var total: Int64 = 0
-        let e = fm.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileSizeKey], options: [], errorHandler: nil)
-        while let f = e?.nextObject() as? URL {
-            let v = try? f.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
-            total += Int64(v?.totalFileAllocatedSize ?? v?.fileSize ?? 0)
-        }
-        return total
-    }
 
     /// The newest modification of `url` and, for a folder, of everything in it. Unreadable timestamps fail closed (now).
     nonisolated private static func newestModification(_ url: URL) -> Date {
@@ -113,7 +96,7 @@ enum StorageOptimizer {
             guard let c = container else { return }
             if let t = FolderScan.titleId(in: c) { keep.insert(t.uppercased()) }
             let name = Shelf.clean((c as NSString).deletingPathExtension)
-            if let g = games.first(where: { $0.name == name }) { keep.insert(g.id.uppercased()) }
+            if let g = games.first(where: { $0.isNamed(name) }) { keep.insert(g.id.uppercased()) }
         }
         add(chain.pausedContainer)
         if chain.running { add(chain.currentContainer) }
@@ -155,18 +138,16 @@ enum StorageOptimizer {
                         if let rid = (try? u.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? AnyHashable {
                             guard seenIds.insert(rid).inserted else { continue }
                         }
-                        packs += size(u)
+                        packs += Storage.size(of: u)
                     }
                 }
-                let snapBytes = (snapFolders[g.id] ?? []).reduce(Int64(0)) { $0 + size($1) }
-                let saveBytes = (saves[g.id] ?? []).reduce(Int64(0)) { $0 + size($1) }
+                let snapBytes = (snapFolders[g.id] ?? []).reduce(Int64(0)) { $0 + Storage.size(of: $1) }
+                let saveBytes = (saves[g.id] ?? []).reduce(Int64(0)) { $0 + Storage.size(of: $1) }
                 usage.append(GameUsage(titleID: g.id, name: g.name, file: fileSizes[tid] ?? 0, shaders: packs, saves: saveBytes,
-                                       snapshots: snapBytes, slot: size(BuildSlots.slotDir(tid)), ownsExtraction: owner == tid))
+                                       snapshots: snapBytes, slot: Storage.size(of: BuildSlots.slotDir(tid)), ownsExtraction: owner == tid))
             }
             var plan = Plan()
             // 1. work folders nobody can resume
-            let inLibrary = Set(games.map { $0.id.uppercased() })
-            plan.knownGameIDs = inLibrary
             for w in StorageLeftoverLogic.shaderFolders(in: shaders) where w.isWork {
                 if keepWorkFor.contains(w.tid) || w.tid == owner { continue }   // a build that can be resumed, or the current build's
                 if StorageLeftoverLogic.isAbandonedWork(w.url, in: shaders) { plan.folders.append(w.url) }
@@ -231,8 +212,8 @@ enum StorageOptimizer {
                 snapshotBytes += SaveVault.exclusiveBytes(removing: old.compactMap(\.entries), keeping: kept.compactMap(\.entries))
                     + old.filter { !$0.isDeduplicated }.reduce(Int64(0)) { $0 + $1.bytes }
             }
-            plan.bytes = plan.folders.reduce(Int64(0)) { $0 + size($1) } + plan.files.reduce(Int64(0)) { $0 + size($1) } + snapshotBytes
-            let extract = size(docs.appendingPathComponent("extract"))
+            plan.bytes = plan.folders.reduce(Int64(0)) { $0 + Storage.size(of: $1) } + plan.files.reduce(Int64(0)) { $0 + Storage.size(of: $1) } + snapshotBytes
+            let extract = Storage.size(of: docs.appendingPathComponent("extract"))
             let ownerName = owner.flatMap { o in games.first { $0.id.uppercased() == o }?.name }
             return Report(games: usage.sorted { $0.total > $1.total }, extractBytes: extract, extractOwner: ownerName ?? owner, plan: plan)
         }.value
@@ -260,7 +241,6 @@ enum StorageOptimizer {
             protectedWorkIDs.insert(tid.uppercased())
         }
         let protectedWork = protectedWorkIDs
-        let knownGameIDs = plan.knownGameIDs
 
         let total = await Task.detached(priority: .utility) { () -> Int64 in
             let fm = FileManager.default
@@ -271,27 +251,27 @@ enum StorageOptimizer {
                 // and a paused download's `.part` is what « Reprendre » goes on from, however long ago it was paused
                 let activeTransfers = f.lastPathComponent.lowercased().hasSuffix(".part") ? await MainActor.run { Self.hasActiveTransfers() } : false
                 guard isSafeToRemove(f, docs: docs, gamesDir: gamesDir, shadersDir: shadersDir, slotsDir: slotsDir,
-                                     protectedWorkIDs: protectedWork, knownGameIDs: knownGameIDs, activeTransfers: activeTransfers) else { continue }
-                let sz = size(f)
+                                     protectedWorkIDs: protectedWork, activeTransfers: activeTransfers) else { continue }
+                let sz = Storage.size(of: f)
                 if (try? fm.removeItem(at: f)) != nil { n += sz }
             }
             for f in files {
                 if RunJournal.running { break }
                 let activeTransfers = f.lastPathComponent.lowercased().hasSuffix(".part") ? await MainActor.run { Self.hasActiveTransfers() } : false
                 guard isSafeToRemove(f, docs: docs, gamesDir: gamesDir, shadersDir: shadersDir, slotsDir: slotsDir,
-                                     protectedWorkIDs: protectedWork, knownGameIDs: knownGameIDs, activeTransfers: activeTransfers) else { continue }
-                let sz = size(f)
+                                     protectedWorkIDs: protectedWork, activeTransfers: activeTransfers) else { continue }
+                let sz = Storage.size(of: f)
                 if (try? fm.removeItem(at: f)) != nil { n += sz }
             }
             // measured, not summed: deleting a deduplicated snapshot frees only what no other snapshot shares
             if !RunJournal.running {
                 let snapFolders = Set(snaps.map { Saves.snapshotsDir(for: $0.titleID, user: Saves.owner(of: $0)) }) // each snapshot's own account
-                let before = snapFolders.reduce(Int64(0)) { $0 + size($1) }
+                let before = snapFolders.reduce(Int64(0)) { $0 + Storage.size(of: $1) }
                 for s in snaps {
                     if RunJournal.running { break }
                     _ = Saves.delete(s)
                 }
-                n += max(0, before - snapFolders.reduce(Int64(0)) { $0 + size($1) })
+                n += max(0, before - snapFolders.reduce(Int64(0)) { $0 + Storage.size(of: $1) })
             }
             return n
         }.value
@@ -313,11 +293,9 @@ enum StorageOptimizer {
         shadersDir: URL,
         slotsDir: URL,
         protectedWorkIDs: Set<String>,
-        knownGameIDs: Set<String>,
         activeTransfers: Bool
     ) -> Bool {
         if RunJournal.running { return false }
-        let fm = FileManager.default
         let resolved = f.resolvingSymlinksInPath().standardizedFileURL
         let p = resolved.path
         let parent = resolved.deletingLastPathComponent().path
@@ -344,7 +322,7 @@ enum StorageOptimizer {
             return !activeTransfers && Date().timeIntervalSince(newestModification(f)) >= minAge
         }
 
-        if name.hasPrefix(".dlc-import-") || name == ".reassembly" || name == ".oodle-load" {
+        if name.hasPrefix(".dlc-import-") || StorageLeftoverLogic.documentsStaging.contains(name) {
             return Date().timeIntervalSince(newestModification(f)) > StorageLeftoverLogic.stagingMinAge
         }
 

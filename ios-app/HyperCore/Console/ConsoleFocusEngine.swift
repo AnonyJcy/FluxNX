@@ -668,7 +668,7 @@ final class ConsoleFocusCoordinator: ObservableObject {
         if (action == .left || action == .right),
            topOverlayLayer == nil,
            activeTabLayer == .library,
-           let id = focusedID, id == "lib.cover" || id.hasPrefix("lib.tile."),
+           focusedID == "lib.cover",
            onLibraryHorizontal?(action == .left ? -1 : 1) == true {
             return
         }

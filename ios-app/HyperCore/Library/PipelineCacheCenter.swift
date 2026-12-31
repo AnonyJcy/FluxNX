@@ -6,6 +6,7 @@ struct PipelineCacheCenter: View {
     let gameID: String
     let flags: UInt32
     let inGameSheet: Bool
+    var seedRevision = 0
     @EnvironmentObject private var chain: ChainRunner
     @ObservedObject private var prep = ShaderPrep.shared
     @Environment(\.gameAccent) private var accent
@@ -25,7 +26,7 @@ struct PipelineCacheCenter: View {
                     Text(verbatim: ConsoleStrings.pipelineBusy)
                         .font(Theme.body(12)).foregroundStyle(Theme.muted)
                 } else {
-                    PipelineCacheDetails(gameID: gameID, flags: flags, inGameSheet: inGameSheet, canEdit: { !busy && !RunJournal.running })
+                    PipelineCacheDetails(gameID: gameID, flags: flags, inGameSheet: inGameSheet, seedRevision: seedRevision, canEdit: { !busy && !RunJournal.running })
                         .id("\(flags):\(chain.runEndCount)")
                 }
             }
@@ -52,6 +53,7 @@ private struct PipelineCacheDetails: View {
     let gameID: String
     let flags: UInt32
     let inGameSheet: Bool
+    let seedRevision: Int
     let canEdit: () -> Bool
     @State private var archive: GpuArchiveStatus?
     @State private var lastLaunch: BootArchiveSample?
@@ -72,7 +74,7 @@ private struct PipelineCacheDetails: View {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 44)
             }
         }
-        .task(id: revision) { await load() }
+        .task(id: [revision, seedRevision]) { await load() }
     }
 
     private func load() async {
@@ -85,6 +87,7 @@ private struct PipelineCacheDetails: View {
                 docs.appendingPathComponent("shaders/\(profile)/\(tid)"),
                 docs.appendingPathComponent("shaders/\(tid)"),
                 docs.appendingPathComponent("profile-derived/\(tid)"),
+                SeedLists.folderURL.appendingPathComponent(tid),
                 docs.appendingPathComponent("profiles-cache/\(tid)"),
                 docs.appendingPathComponent("profile-packs/\(tid)"),
             ]

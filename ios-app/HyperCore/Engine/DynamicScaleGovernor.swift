@@ -49,15 +49,41 @@ final class DynamicScaleGovernor {
 
     static let shared = DynamicScaleGovernor()
 
+    /// Current external display refresh rate (Hz) while the game is shown on a TV/monitor, else nil.
+    static var externalScreenMaxHz: Int?
+
+    /// Effective maximum refresh rate for the screen showing the game:
+    /// caps to 60 Hz in Low Power Mode and prefers the external display rate when attached (matching `front_pad.m` / `hle_nvn.c`).
+    static func effectiveMaxHz(deviceMaxHz: Int, externalMaxHz: Int?, lowPowerMode: Bool) -> Int {
+        guard !lowPowerMode else { return 60 }
+        if let ext = externalMaxHz, ext > 0 { return ext }
+        return deviceMaxHz > 0 ? deviceMaxHz : 60
+    }
+
+    static var screenMaxHzForGame: Int { screenMaxHz() }
+
     #if canImport(UIKit)
     static let willResignNotification = UIApplication.willResignActiveNotification
     static let didBecomeNotification = UIApplication.didBecomeActiveNotification
-    private static func screenMaxHz() -> Int { UIScreen.main.maximumFramesPerSecond }
+    private static func screenMaxHz() -> Int {
+        effectiveMaxHz(
+            deviceMaxHz: UIScreen.main.maximumFramesPerSecond,
+            externalMaxHz: externalScreenMaxHz,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+    }
     #else
     static let willResignNotification = Notification.Name("HyperCoreTestWillResignActive")
     static let didBecomeNotification = Notification.Name("HyperCoreTestDidBecomeActive")
     static var testMaxScreenHz = 120
-    private static func screenMaxHz() -> Int { testMaxScreenHz }
+    static var testLowPowerMode = false
+    private static func screenMaxHz() -> Int {
+        effectiveMaxHz(
+            deviceMaxHz: testMaxScreenHz,
+            externalMaxHz: externalScreenMaxHz,
+            lowPowerMode: testLowPowerMode
+        )
+    }
     #endif
 
     private static func procAvailableMemory() -> Int {
@@ -105,7 +131,10 @@ final class DynamicScaleGovernor {
     private var gpuBudgetMs = 25.5
     private var lastWarmPause: Bool?
     private var pressure = GameMemoryPressure()
+    private var thermalWarmPaused = false
+    private var shouldPausePrewarm: Bool { thermalWarmPaused || pressure.paused }
     private var isBackgrounded = false
+    private var cachedThermalWarmPause: (@convention(c) (Int32) -> Void)?
     private var cachedWarmPause: (@convention(c) (Int32) -> Void)?
     private var cachedMemTrim: (@convention(c) () -> Void)?
 
@@ -142,9 +171,13 @@ final class DynamicScaleGovernor {
         NotificationCenter.default.addObserver(forName: Self.didBecomeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.isBackgrounded = false
-            self.lastWarmPause = nil
-            if self.coolBoostEnabled && (self.stage != .nominal || self.pressure.paused) {
-                self.setWarmPause(true)
+            // Older hosts without `mtl_warm_thermal_pause` share one pause flag with `dm_gfx_suspend(0)`, so
+            // returning to foreground clears it even if heat or memory pressure still holds.
+            if self.cachedThermalWarmPause == nil {
+                self.lastWarmPause = nil
+                if self.coolBoostEnabled && self.shouldPausePrewarm {
+                    self.setWarmPause(true)
+                }
             }
         }
     }
@@ -160,7 +193,7 @@ final class DynamicScaleGovernor {
 
     func configure(gameID: String?) {
         cancelMemoryTrims()
-        cachedMemTrim = nil
+        if lastWarmPause == true { setWarmPause(false) }
         coolTicks = 0
         nominalHoldTicks = 0
         recoveryBackoffIndex = 0
@@ -169,6 +202,10 @@ final class DynamicScaleGovernor {
         stage = .nominal
         lastWarmPause = nil
         pressure = GameMemoryPressure()
+        thermalWarmPaused = false
+        cachedThermalWarmPause = nil
+        cachedWarmPause = nil
+        cachedMemTrim = nil
         autoTune = nil
         guard let gid = gameID, !gid.isEmpty else {
             coolBoostEnabled = false
@@ -202,6 +239,8 @@ final class DynamicScaleGovernor {
         nominalHoldTicks = 0
         recoveryBackoffIndex = 0
         isGPUBound = false
+        thermalWarmPaused = false
+        pressure = GameMemoryPressure()
         if lastWarmPause == true {
             setWarmPause(false)
         }
@@ -269,6 +308,15 @@ final class DynamicScaleGovernor {
             }
         }
 
+        // Prewarm tail thermal guard: let the engine's own `th >= 2` rule run this device's seen rows
+        // (pso_user.tsv) at fair/serious heat, and engage CoolBoost's hard pause only at critical heat
+        // (released once back to fair/nominal to avoid serious <-> critical yo-yo).
+        if thermal.rawValue >= ProcessInfo.ThermalState.critical.rawValue {
+            thermalWarmPaused = true
+        } else if thermal.rawValue <= ProcessInfo.ThermalState.fair.rawValue {
+            thermalWarmPaused = false
+        }
+
         if nextStage != prevStage {
             let padAlpha: CGFloat = nextStage == .hot ? 0.50 : (nextStage == .preventive ? 0.70 : 1.0)
             // No real frame cap is applied here: the engine paces its own display link (the game view is paused, so
@@ -284,7 +332,7 @@ final class DynamicScaleGovernor {
         let trim = Self.procPhysicalMemory() < 10 * 1024 * 1024 * 1024 && pressure.shouldTrim(
             now: ProcessInfo.processInfo.systemUptime, forcePoll: nextStage != prevStage,
             available: Self.procAvailableMemory)
-        let pause = nextStage != .nominal || pressure.paused
+        let pause = shouldPausePrewarm
         if pause != (lastWarmPause ?? false) { setWarmPause(pause) }
         guard trim, let session = trimSession else { return }
         if cachedMemTrim == nil, let sym = "dm_gfx_memtrim".withCString({ ibuilder_host_symbol($0) }) {
@@ -302,6 +350,15 @@ final class DynamicScaleGovernor {
     private func setWarmPause(_ pause: Bool) {
         // the host torn down by an in-process quit: its cached pointers are not called any more
         guard ibuilder_host_torn_down() == 0 else { return }
+        if cachedThermalWarmPause == nil,
+           let sym = "mtl_warm_thermal_pause".withCString({ ibuilder_host_symbol($0) }) {
+            cachedThermalWarmPause = unsafeBitCast(sym, to: (@convention(c) (Int32) -> Void).self)
+        }
+        if let fn = cachedThermalWarmPause {
+            lastWarmPause = pause
+            fn(pause ? 1 : 0)
+            return
+        }
         if cachedWarmPause == nil {
             guard let sym = "mtl_warm_pause".withCString({ ibuilder_host_symbol($0) }) else { return }
             cachedWarmPause = unsafeBitCast(sym, to: (@convention(c) (Int32) -> Void).self)
@@ -322,6 +379,14 @@ enum AutoTuneLogic {
     static let scaleLadder: [Double] = [1.0, 0.75, 0.67, 0.5]
     /// A session spent at `nominal` for this long lets the size step back up one notch.
     static let coolSecondsToStepUp = 300
+    /// Under this many seconds of pictures a session says nothing about the game's heat.
+    static let minRunSecondsToScale = 60
+
+    /// Whether the session's heat may move the 3D size: a launch that showed no picture (cancelled, refused) on a warm phone stepped the next one down.
+    /// `playedSeconds` come from the frame counter (`SessionHistory.playedSeconds`), `presentedSeconds` from the presents (all an OpenGL / Vulkan game has).
+    static func ranLongEnoughToScale(playedSeconds: Int, presentedSeconds: Int) -> Bool {
+        max(playedSeconds, presentedSeconds) >= minRunSecondsToScale
+    }
 
     /// The 95th percentile of the per-second GPU p95 values (nil when empty).
     static func p95(_ samples: [Double]) -> Double? {

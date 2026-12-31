@@ -3,7 +3,7 @@ name = "hc-vfs"
 version = "0.1.0"
 edition = "2024"
 description = "PFS0 (.nsp) container reading, first step of the DirectArchive VFS"
-license = "MIT"
+license.workspace = true
 
 [dependencies]
 hc-core = { path = "../hc-core" }

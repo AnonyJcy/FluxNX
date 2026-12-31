@@ -36,7 +36,7 @@ enum MetalFXSelftest {
     @discardableResult
     static func run() -> String {
         var out: [String] = []
-        out.append("=== iBuilderNX · selftest géométrie MetalFX A1 ===")
+        out.append("=== Switch Play · selftest géométrie MetalFX A1 ===")
         out.append("règle : rectH = drawableHeight, rectW = round(rectH·16/9), centré ; "
                    + "si rectW > drawableWidth, même règle sur l'autre axe (letterbox), jamais de crop ; "
                    + "dimension arrondie déplacée au plus proche multiple laissant des bandes égales")

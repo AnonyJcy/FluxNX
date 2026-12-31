@@ -49,7 +49,7 @@ struct UpstreamProfilesCard: View {
                         note = String(localized: "Cache des profils vidé : \(fileByteText(n))")
                         cached = UpstreamProfiles.cachedIds()
                     } label: {
-                        pillLabel("Vider le cache des profils")
+                        pill("Vider le cache des profils")
                     }
                     .buttonStyle(.plain)
                     .disabled(busy || refresh.running)
@@ -64,7 +64,7 @@ struct UpstreamProfilesCard: View {
                 Hairline()
                 tablesBlock
                 Hairline()
-                Button { listing = true } label: { pillLabel("Jeux compatibles") }
+                Button { listing = true } label: { pill("Jeux compatibles") }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("compatible-games-open")
             })
@@ -177,7 +177,7 @@ struct UpstreamProfilesCard: View {
             InfoRow(label: "Jeux avec des tables plus récentes",
                     value: String(refresh.status.refreshedGames), mono: true, tint: refresh.status.refreshedGames > 0 ? Theme.ok : Theme.dim)
             if refresh.status.chainDiffers {
-                Text("La chaîne de shaders du dépôt (\(String(refresh.status.chain.prefix(12)))) n'est pas celle de l'app (\(String(UpstreamRefresh.ownChain.prefix(12)))) : ses lignes qui nomment un shader absent de ta bibliothèque sont ignorées par le jeu, et comptées dans le log.")
+                Text("La chaîne de shaders du dépôt (\(String(refresh.status.chain.prefix(12)))) n'est pas celle de l'app (\(String(FrameworkCheck.appShaderChain.prefix(12)))) : ses lignes qui nomment un shader absent de ta bibliothèque sont ignorées par le jeu, et comptées dans le log.")
                     .font(.hyper(10)).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
             }
             Button {
@@ -204,14 +204,5 @@ struct UpstreamProfilesCard: View {
                     .accessibilityIdentifier("upstream-refresh-message")
             }
         }
-    }
-
-    private func pillLabel(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            .font(.hyper(11, .semibold))
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(Capsule().fill(Theme.panel))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.09)))
-            .foregroundStyle(Theme.text)
     }
 }

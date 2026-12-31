@@ -45,15 +45,13 @@ struct RootView: View {
     @State private var lastRefreshAll = Date.distantPast
     /// the « Shaders · n % » pill was tapped: the preparation's sheet
     @State private var showShaderPrep = false
-    /// ⇧⌘I: « Ajouter depuis un dossier sans copier » (the same sheet as the Build tab's + menu)
-    @State private var pickFolder = false
-    @State private var folderSheet: FolderImportModel?
     @State private var relaunchChecked = false
     @State private var playLaunchToken: UUID?
     @State private var playLaunchTask: Task<Void, Never>?
     @AppStorage(UIPrefs.consoleHomeKey) private var consoleHome = true
     @FocusState private var rootKeyFocus: Bool
     @ObservedObject private var router = IncomingFileRouter.shared
+    @ObservedObject private var pipelinePrebuild = PipelinePrebuild.shared
 
     /// `-startTab build` (a launch argument) opens a tab directly: the simulator screenshots and
     /// the UI checks use it, and it costs the app nothing.
@@ -71,7 +69,12 @@ struct RootView: View {
     var body: some View {
         // An exported IPA (docs/EXPORT-LIVECONTAINER.md) is a one-game player: its own screen, none of the tabs below, so none of
         // the state they own (the sources, the build queue, the shelf) is even created.
-        if ExportedGame.isPlayer { PlayerRoot() } else { standardBody }
+        if ExportedGame.isPlayer {
+            // Shared settings sheets need the coordinator, but PlayerGamepadHelper owns the controller here.
+            PlayerRoot().environmentObject(consoleFocus)
+        } else {
+            standardBody
+        }
     }
 
     private var standardBody: some View {
@@ -149,6 +152,7 @@ struct RootView: View {
             }
         )
         return applyRootObservers(to: applyRootPresenters(to: applyConsoleChrome(to: base, pad: pad), pad: pad))
+            .onAppear { shelf.chain = chain }
             // after every modifier that reads them: an environment object is seen by what is INSIDE
             .environmentObject(chain)
             .environmentObject(sources)
@@ -247,7 +251,7 @@ struct RootView: View {
             }
             .onChange(of: tab) { _, _ in syncConsoleTabLayer() }
             .onChange(of: pad) { _, newPad in consoleFocus.sidebarVisible = newPad }
-            .onChange(of: shelf.playing?.id) { _, playing in
+            .onChange(of: shelf.playing?.id, initial: true) { _, playing in
                 consoleFocus.isGamePlaying = (playing != nil)
             }
         )
@@ -300,7 +304,7 @@ struct RootView: View {
     }
 
     private func detail(_ item: ShelfItem) -> some View {
-        GameSheet(item: item).id(item.id)
+        GameSheet(item: shelf.current(item, in: shelf.items(library: library, sources: sources, chain: chain, queue: queue))).id(item.id)
             .onAppear { sources.deferCompanionChoice = true }
             .environmentObject(library).environmentObject(chain).environmentObject(sources)
             .environmentObject(queue).environmentObject(shelf).environmentObject(consoleFocus)
@@ -346,6 +350,7 @@ struct RootView: View {
                 .overlay { if let name = shelf.preparing { PreparingOverlay(name: name) } }
                 .overlay { BootRefillOverlay() }
                 .modifier(DeleteAndUpdate())
+                .modifier(AddGamePresenter())
                 .alert("Les shaders de ce jeu ne sont pas préparés", isPresented: Binding(get: { shelf.prepareAsk != nil }, set: { shown in
                     guard !shown, let id = shelf.prepareAsk?.id else { return }
                     DispatchQueue.main.async { shelf.dropPrepareAsk(id) }
@@ -353,7 +358,7 @@ struct RootView: View {
                     Button("Préparer d'abord") { shelf.answerPrepareAsk(prepareFirst: true) }
                     Button("Jouer quand même", role: .destructive) { shelf.answerPrepareAsk(prepareFirst: false) }
                 } message: {
-                    Text("Le premier lancement compilera les shaders pendant que tu joues : l'image peut se figer plusieurs minutes.")
+                    Text("Le premier lancement compilera les shaders avant la première image ou pendant que tu joues : l'attente ou le gel de l'image peut durer plusieurs minutes.")
                 }
                 .modifier(HeatAlert())
                 .sheet(isPresented: $showShaderPrep) { ShaderPrepNowSheet() }
@@ -362,10 +367,7 @@ struct RootView: View {
                     tab = .build
                 })
                 .modifier(CompanionChoicePresenter())
-                .background(Color.clear.fileImporter(isPresented: $pickFolder, allowedContentTypes: [.folder]) { result in
-                    if case .success(let url) = result { folderSheet = FolderImportModel(folder: url) }
-                })
-                .sheet(item: $folderSheet) { model in FolderImportSheet(model: model).environmentObject(sources).environmentObject(library) }
+                .modifier(WelcomePresenter())
         )
     }
 
@@ -398,8 +400,10 @@ struct RootView: View {
                     }
                     shelf.requestedTab = nil
                 }
-                .onChange(of: chain.running || shelf.playing != nil) { wasBusy, busy in
+                .onChange(of: chain.running || shelf.playing != nil || pipelinePrebuild.running) { _, busy in
                     ShaderPrep.shared.setBusy(busy)
+                }
+                .onChange(of: chain.running || shelf.playing != nil) { wasBusy, busy in
                     if wasBusy, !busy, chain.lastRunWasPlay, let tid = chain.lastRunGameID { keepSave(of: tid) }
                 }
                 .onChange(of: chain.running) { _, running in
@@ -407,6 +411,7 @@ struct RootView: View {
                 }
                 .onChange(of: queue.items) { _, _ in shelf.refreshQueueNotice(queue) }
                 .onChange(of: queue.autostart) { _, _ in shelf.refreshQueueNotice(queue) }
+                .onChange(of: chain.slotNotKeptNotice) { _, note in if let note { shelf.notice = note } }
                 .onChange(of: chain.finishCount) { _, _ in handleChainFinish() }
         )
     }
@@ -450,10 +455,10 @@ struct RootView: View {
                         if !chain.running { sources.refreshAll() }
                     case .addFile:
                         guard !chain.running else { return }
-                        library.presentGamePicker()
+                        shelf.addFile(library: library)
                     case .addFolder:
-                        guard !chain.running, ImportMode.copyModeOffersFolders else { return }
-                        pickFolder = true
+                        guard !chain.running, !ImportMode.copyOnly else { return }
+                        shelf.adding = .folder
                     }
                 }
         )
@@ -481,6 +486,7 @@ struct RootView: View {
                     AutoSaveSync.syncPendingSavesIfEnabled(library: library, chain: chain)
                     checkNasSaves()
                 }
+                if phase == .background { Engine.excludeBuildsFromBackup() }
             }
             .task { await runRootLaunchTasks() }
             .onChange(of: library.hasLoaded) { _, loaded in
@@ -554,7 +560,7 @@ struct RootView: View {
     private func keepSave(of titleID: String) {
         let job = LongJob("save-after-game")   // « Quitter » then Accueil: iOS suspends the app within seconds, the copy needs its grace
         Task {
-            _ = await Task.detached(priority: .userInitiated) { Saves.snapshot(titleID: titleID, origin: .auto) }.value
+            _ = await Task.detached(priority: .userInitiated) { Saves.snapshotAllUsers(titleID: titleID, origin: .auto) }.value
             // the sync reads the copies first; once its upload is there, the transfer keeps the app alive by itself (`BackgroundTransfer`)
             await AutoSaveSync.syncPendingSavesIfEnabled(library: library, chain: chain)?.value
             job.end()
@@ -575,7 +581,7 @@ struct RootView: View {
         // « avant la partie »: a manifest only when the save did not change since the newest snapshot (`Library/SaveTimeline.swift`)
         let gameId = game.id
         playLaunchTask = Task.detached(priority: .userInitiated) {
-            _ = Saves.snapshot(titleID: gameId, origin: .auto)
+            _ = Saves.snapshotAllUsers(titleID: gameId, origin: .auto)
             await MainActor.run {
                 guard !Task.isCancelled, self.playLaunchToken == token, shelf.playing?.id == gameId else { return }
                 self.playLaunchTask = nil
@@ -718,6 +724,80 @@ private struct BackgroundActivityPill: View {
     }
 }
 
+/// What the « + » menus, the welcome screen, ⌘I and ⇧⌘I ask `AddGamePresenter` for (`Shelf.adding`).
+enum AddGame { case copyChoice, folder, howTo }
+
+extension Shelf {
+    /// « Ajouter un fichier de jeu », from everywhere: an install that opens nothing in place asks before its picker copies the whole game.
+    func addFile(library: LibraryStore) {
+        if ImportMode.copyOnly { adding = .copyChoice } else { Self.pickFile(library: library) }
+    }
+
+    fileprivate static func pickFile(library: LibraryStore) {
+        library.presentGamePicker()
+    }
+}
+
+/// The « + » of the Library and of the Build tab.
+struct AddGameMenu: View {
+    let size: CGFloat
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var shelf: Shelf
+
+    var body: some View {
+        Menu {
+            Button { shelf.addFile(library: library) } label: { Label("Ajouter un fichier de jeu", systemImage: "doc.badge.plus") }
+            if ImportMode.copyOnly {
+                Button { shelf.adding = .howTo } label: { Label("Dossier indisponible avec cette signature : dépose dans Fichiers", systemImage: "folder.badge.questionmark") }
+            } else {
+                Button { shelf.adding = .folder } label: { Label("Ajouter depuis un dossier sans copier", systemImage: "folder.badge.plus") }
+            }
+            Button { shelf.requestedTab = "Sources" } label: { Label("Depuis iCloud ou un NAS", systemImage: "icloud") }
+            Button { shelf.adding = .howTo } label: { Label("Comment ajouter depuis Fichiers", systemImage: "square.and.arrow.up") }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.onAccent)
+                .frame(width: size, height: size).background(Theme.deepAccent, in: Circle())
+        }
+        .accessibilityLabel("Ajouter un jeu")
+    }
+}
+
+/// « Ajouter un jeu »: carried by the root, which is there on every page, after the welcome screen and after a rotation.
+private struct AddGamePresenter: ViewModifier {
+    @EnvironmentObject private var shelf: Shelf
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var sources: SourceStore
+    @State private var folderSheet: FolderImportModel?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Cette installation ne permet pas l'ouverture sur place", isPresented: asked(.copyChoice), titleVisibility: .visible) {
+                Button("Ouvrir le dossier Games (aucune copie)") { GamesFolder.shared.openInFiles() }
+                Button("Choisir un fichier (copie temporaire)") { Shelf.pickFile(library: library) }
+                Button("Annuler", role: .cancel) { }
+            } message: {
+                Text("Le sélecteur copiera le jeu dans l'app (espace libre : \(byteText(library.freeBytes))), puis le déplacera dans games. Déposer directement dans games ne copie rien.")
+            }
+            .alert("Ajouter depuis Fichiers", isPresented: asked(.howTo)) {
+                Button("Ouvrir Fichiers") { GamesFolder.shared.openInFiles() }
+                Button("Fermer", role: .cancel) {}
+            } message: {
+                Text("Dans Fichiers, touche longuement le jeu, Partager, Switch Play : il est ajouté là où il est, sans copie. Plusieurs fichiers (un jeu, sa mise à jour et ses DLC) peuvent être partagés ensemble.")
+            }
+            .background(Color.clear.fileImporter(isPresented: asked(.folder), allowedContentTypes: [.folder]) { result in
+                switch result {
+                case .success(let url): folderSheet = FolderImportModel(folder: url)
+                case .failure(let error): shelf.flashNotice(error.localizedDescription, duration: 6)
+                }
+            })
+            .sheet(item: $folderSheet) { model in FolderImportSheet(model: model).environmentObject(sources).environmentObject(library) }
+    }
+
+    private func asked(_ what: AddGame) -> Binding<Bool> {
+        Binding(get: { shelf.adding == what }, set: { if !$0 { shelf.adding = nil } })
+    }
+}
+
 /// « Supprimer… » (with or without the saves) and « Ajouter une mise à jour… ».
 struct DeleteAndUpdate: ViewModifier {
     @EnvironmentObject private var shelf: Shelf
@@ -725,6 +805,7 @@ struct DeleteAndUpdate: ViewModifier {
     @EnvironmentObject private var sources: SourceStore
     @EnvironmentObject private var chain: ChainRunner
     @EnvironmentObject private var consoleFocus: ConsoleFocusCoordinator
+    @EnvironmentObject private var queue: BuildQueue
     @State private var pickingFiles = false
     @State private var message: String?
     /// files picked in « Depuis Fichiers » being copied (several GB can take a while): shown so the app does not look idle
@@ -757,7 +838,7 @@ struct DeleteAndUpdate: ViewModifier {
         AnyView(
             view
             .alert("Supprimer \(shelf.confirmDelete?.name ?? "") ?", isPresented: Binding(get: { shelf.confirmDelete != nil }, set: { if !$0 { shelf.confirmDelete = nil } })) {
-                Button("Supprimer, garder les sauvegardes") { if let it = shelf.confirmDelete { shelf.delete(it, keepSaves: true, library: library, chain: chain) }; shelf.confirmDelete = nil }
+                Button("Supprimer, garder les sauvegardes") { if let it = shelf.confirmDelete { shelf.delete(it, keepSaves: true, library: library, chain: chain, queue: queue) }; shelf.confirmDelete = nil }
                 Button("Supprimer avec les sauvegardes", role: .destructive) {
                     if let it = shelf.confirmDelete {
                         // the state may have changed while the confirmation was up: the snapshots go only with the game
@@ -765,14 +846,14 @@ struct DeleteAndUpdate: ViewModifier {
                             shelf.notice = why
                         } else {
                             // the save copies are removed by `delete`, which says when they could not be
-                            shelf.delete(it, keepSaves: false, removeSnapshots: true, library: library, chain: chain)
+                            shelf.delete(it, keepSaves: false, removeSnapshots: true, library: library, chain: chain, queue: queue)
                         }
                     }
                     shelf.confirmDelete = nil
                 }
                 Button("Annuler", role: .cancel) { shelf.confirmDelete = nil }
             } message: {
-                Text("Libère le fichier du jeu, son build, ses shaders, ses réglages et ses mods. Les sauvegardes sont gardées dans l'app sauf si tu choisis de les supprimer. Cela ne peut pas être annulé.")
+                Text("Libère le fichier du jeu, son build, ses shaders, ses réglages, ses mods et ses captures d'écran. Les sauvegardes sont gardées dans l'app sauf si tu choisis de les supprimer. Cela ne peut pas être annulé.")
             }
             // « Depuis le NAS » is asked whenever a source is set up (the scan may have paired nothing with this game: a name with no title id,
             // a file deeper than one subfolder); with no source, the Files picker opens at once, as before.  Asked from the game's sheet on the
@@ -885,18 +966,12 @@ struct DeleteAndUpdate: ViewModifier {
                     _ = try GameImport.place(src: url, dest: dest, expected: 0, cancel: CancelFlag()) { _, _ in }
                     ok.append(name)
                 } catch { refused.append(String(localized: "\(name) (\(error.localizedDescription))")) }
-            case .dlcByName:
-                if name.contains("|") { refused.append(String(localized: "\(name) (le nom contient « | »)")); continue }
-                do {
-                    let dest = Engine.gamesDir.appendingPathComponent(name)
-                    _ = try GameImport.place(src: url, dest: dest, expected: 0, cancel: CancelFlag()) { _, _ in }
-                    if let base { DLCStore.add(base, file: dest) }
-                    ok.append(name)
-                } catch { refused.append(String(localized: "\(name) (\(error.localizedDescription))")) }
             case .refuseBase:
                 refused.append(String(localized: "\(name) (c'est un jeu de base, pas une mise à jour)")); continue
             case .refuseOtherGame:
                 refused.append(String(localized: "\(name) (il appartient à un autre jeu)")); continue
+            case .dlcByName:
+                fallthrough
             case .dlcChecked:
                 guard let base else { continue }
                 if name.contains("|") { refused.append(String(localized: "\(name) (le nom contient « | »)")); continue }
@@ -904,10 +979,14 @@ struct DeleteAndUpdate: ViewModifier {
                 let dest = Engine.gamesDir.appendingPathComponent(name)
                 let r = DLCImportStaging.importFile(url, to: dest, place: { src, to in
                     _ = try GameImport.place(src: src, dest: to, expected: 0, cancel: CancelFlag()) { _, _ in }
-                }, check: { DLCStore.check($0, for: base) })
+                }, check: { staged in
+                    // a file whose name says it is this game's DLC (only then is there a name's id here) is still taken when the keys cannot say otherwise
+                    if nameTid != nil, DLCStore.cannotCheck(staged, for: base) { return ([], nil) }
+                    return DLCStore.check(staged, for: base)
+                })
                 if let why = r.refusal { refused.append(why); continue }
                 DLCStore.add(base, file: dest)
-                ok.append("\(name) (\(r.found.count) DLC)")
+                ok.append(r.found.isEmpty ? name : "\(name) (\(r.found.count) DLC)")
             case .refuseNoId:
                 refused.append(String(localized: "\(name) (pas de [identifiant] dans le nom)"))
             }

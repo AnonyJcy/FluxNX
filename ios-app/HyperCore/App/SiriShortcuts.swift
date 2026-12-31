@@ -32,9 +32,9 @@ struct ScheduleShaderWarmupIntent: AppIntent {
         guard ShaderPrep.shared.scheduleOvernightWarmup() else {
             return .result(dialog: "iOS n'a pas accepté la planification (voir Réglages › Général › Actualiser en arrière-plan).")
         }
-        return .result(dialog: ShaderPrep.shared.queue.isEmpty
-            ? "Planifié, mais la file de préparation est vide : ajoute un jeu depuis sa page."
-            : "Préparation des shaders planifiée pendant la charge (iOS décide du moment).")
+        return .result(dialog: ShaderPrep.shared.hasGamesWaiting
+            ? "Préparation des shaders planifiée pendant la charge (iOS décide du moment)."
+            : "Planifié, mais la file de préparation est vide : ajoute un jeu depuis sa page.")
     }
 }
 

@@ -33,6 +33,8 @@
 
 ## 快速开始
 
+> **从 Switch Play 1.0.2 及更早的同标识版本升级：** iBuilder 0.2.8 更换了引擎和着色器链。先备份存档，再用同一签名身份覆盖安装，别卸载旧版。每款游戏都要重新构建一次；独立导出的游戏还要重新导出并覆盖安装。
+
 | 准备项 | 要求 |
 | --- | --- |
 | 系统与硬件 | 构建和运行游戏需要 iOS / iPadOS 26 或更高版本，以及支持 Metal 4 的设备（A14 及更新的 A 系列，或 M 系列）。 |
@@ -93,12 +95,12 @@
 
 ```bash
 ./scripts/fetch-deps.sh device --app-only
-./scripts/fetch-engine-inputs.sh
-export IBUILDER_ENGINE_NEXT_DM="$PWD/target/engine-inputs/engine"
+./scripts/make-next-base.sh
+IBUILDER_ENGINE_NEXT=1 ./scripts/build-host.sh device
 ./scripts/package-ipa.sh device
 ```
 
-如果对应版本没有可用的预编译引擎包，请按[构建文档](docs/BUILDING.md)准备引擎。部分脚本、构建产物和文档沿用 iBuilderNX 名称，设备上显示的应用名称是 **Switch Play**。
+本地构建引擎还需按[构建文档](docs/BUILDING.md)准备引擎依赖与字体。GitHub Actions 使用校验过的官方 0.2.8 引擎资源，保留离线管线清单。部分脚本、构建产物和文档沿用 iBuilderNX 名称，设备上显示的应用名称是 **Switch Play**。
 
 </details>
 
@@ -115,6 +117,6 @@ export IBUILDER_ENGINE_NEXT_DM="$PWD/target/engine-inputs/engine"
 - [LNPANDY / NX2Apple](https://github.com/LNPANDY/NX2Apple)：基于 nxnative 的引擎改进和补丁集。
 - 感谢 Ryujinx 着色器翻译器、SPIRV-Cross、glslang、zsign、OpenSSL、zstd 等项目的作者与贡献者。
 
-原项目 iBuilderNX 版权所有 © 2026 Absenti，采用 [MIT 许可证](LICENSE)。第三方组件各自适用的许可证、署名和待核实事项见[第三方声明](NOTICE.md)。
+本分支已合入 [iBuilderNX 0.2.8](https://github.com/Absenti/iBuilder/releases/tag/v0.2.8)，整体按 [GNU GPL v3 或更高版本](LICENSE) 分发。原项目版权所有 © 2026 Absenti，0.2.7 及此前版本仍按 MIT 许可提供。组件许可和署名见[第三方声明](NOTICE.md)与[许可证目录](licenses/)。
 
 Nintendo 和 Nintendo Switch 是任天堂的商标。本项目与任天堂、Apple 及游戏发行商无关联，未获其授权或背书。

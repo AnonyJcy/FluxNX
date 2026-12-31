@@ -1,18 +1,13 @@
-//! Shared `control.nacp` title table reader (Switch Format0 uncompressed and Switch 21.0.0+
-//! Format1 raw-deflate compressed).
+//! Shared `control.nacp` title table reader (`nn::ns::ApplicationControlProperty`, 0x4000 bytes,
+//! the title area in `0x0000..0x3000`):
 //!
-//! Layout (`nn::ns::ApplicationControlProperty`, 0x4000 bytes total):
-//! * `0x0000..0x3000`: Title area.
-//!   * Format0 (`TitlesDataFormat` at `0x3215` is `0` or unset): up to 16 `ApplicationTitle`
-//!     entries of `0x300` bytes (`0x200` UTF-8 NUL-padded name + `0x100` publisher).
-//!   * Format1 (`TitlesDataFormat` at `0x3215` is `1`, or a valid Format1 deflate stream
-//!     inflating to exactly `0x6000` bytes): `u16` LE `data_size` at `0x0..0x2`, followed by
-//!     `data_size` bytes (at most `0x2FFE`) of raw deflate inflating to 32 x `0x300` = `0x6000`
-//!     bytes (adding slots 16 Polish and 17 Thai).
-//!
-//! Single implementation shared by `ibuilder-profile`, `ibuilder-pipeline` and `hc-vfs` so no
-//! caller misreads Format1 compressed bytes as UTF-8.
+//! * Format0 (`TitlesDataFormat` at `0x3215` is `0` or unset): up to 16 `ApplicationTitle` entries
+//!   of `0x300` bytes (`0x200` UTF-8 NUL-padded name + `0x100` publisher).
+//! * Format1 (Switch 21.0.0+, `TitlesDataFormat` is `1`): `u16` LE `data_size`, then `data_size`
+//!   bytes (at most `0x2FFE`) of raw deflate inflating to 32 x `0x300` = `0x6000` bytes (slots 16
+//!   Polish and 17 Thai added).
 
+use crate::text::is_py_space;
 use std::path::Path;
 
 pub const TITLE_ENTRY_SIZE: usize = 0x300;
@@ -254,28 +249,7 @@ pub fn inflate_raw(input: &[u8], max_out: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Matches Python's whitespace check (`ibuilder-profile`'s `pyutil::is_py_space`).
-fn is_py_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
-            | '\u{1c}'
-            | '\u{1d}'
-            | '\u{1e}'
-            | '\u{1f}'
-            | ' '
-            | '\u{85}'
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
-    )
-}
-
-/// Python's `str.isprintable()`, approximated (matches `ibuilder-profile`'s `pyutil::py_isprintable`).
+/// Python's `str.isprintable()`, approximated.
 pub fn is_printable(s: &str) -> bool {
     s.chars().all(|c| {
         if c == ' ' {
@@ -304,13 +278,11 @@ pub fn is_printable(s: &str) -> bool {
     })
 }
 
-/// Decode the NACP title area into contiguous `TITLE_ENTRY_SIZE`-byte language entries.
-///
-/// When `TitlesDataFormat` (`0x3215`) is `1`, decompression MUST succeed and produce exactly
-/// `FORMAT1_TITLE_LEN` (`0x6000`) bytes; a damaged or truncated Format1 payload returns `None`
-/// instead of leaking compressed bytes as raw text. When the flag is `0` or absent, a valid
-/// Format1 stream inflating to `0x6000` bytes is still accepted (for older dumps or fixtures that
-/// omit the flag), otherwise the uncompressed prefix up to `FORMAT0_TITLE_LEN` (`0x3000`) is used.
+/// Decode the NACP title area into contiguous `TITLE_ENTRY_SIZE`-byte language entries. When
+/// `TitlesDataFormat` is `1`, decompression MUST give exactly `FORMAT1_TITLE_LEN` bytes, else
+/// `None`: compressed bytes never leak as raw text. When the flag is `0` or absent, a valid Format1
+/// stream is still accepted (older dumps or fixtures omit the flag), otherwise the uncompressed
+/// prefix up to `FORMAT0_TITLE_LEN`.
 pub fn decode_title_table(nacp: &[u8]) -> Option<Vec<u8>> {
     if nacp.is_empty() {
         return None;
@@ -535,18 +507,45 @@ pub fn display_title_from_path_for_languages(path: &Path, preferred: &[&str]) ->
     display_title_for_languages(&bytes, preferred)
 }
 
-/// Returns `true` when a cached display title (`name.txt`) clearly contains decoding corruption:
-/// Unicode replacement characters (`U+FFFD`) or embedded control characters. Conservative by
-/// design so valid manual user names in any script are never misclassified as corrupt.
-pub fn looks_corrupt_title(s: &str) -> bool {
-    let t = s.trim();
-    t.contains('\u{FFFD}') || t.chars().any(char::is_control)
-}
-
 /// Returns the trimmed title when it is non-empty and does not look corrupt.
 pub fn valid_cached_title(s: &str) -> Option<&str> {
     let t = s.trim();
     (!t.is_empty() && !looks_corrupt_title(t)).then_some(t)
+}
+
+/// Every title of a `control.nacp`, in its order: what a name written from it can be, whatever the language.
+pub fn display_titles(nacp: &[u8]) -> Vec<String> {
+    let Some(t) = decode_title_table(nacp) else {
+        return Vec::new();
+    };
+    let (entries, _) = t.as_chunks::<TITLE_ENTRY_SIZE>();
+    entries
+        .iter()
+        .filter_map(|e| clean_display_entry(&e[..TITLE_NAME_SIZE]))
+        .collect()
+}
+
+/// The name the app wrote for this `control.nacp` until 0.2.7, which read a compressed table as plain text: a few bytes of the deflate stream, often a lone replacement character, sometimes
+/// one plain letter. Nobody chose a `name.txt` that says this.
+pub fn title_before_0_2_8(nacp: &[u8]) -> Option<String> {
+    (0..16).find_map(|i| {
+        let raw = nacp.get(i * TITLE_ENTRY_SIZE..i * TITLE_ENTRY_SIZE + TITLE_NAME_SIZE)?;
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        let s: String = String::from_utf8_lossy(&raw[..end])
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        let s = s.trim();
+        (!s.is_empty()).then(|| s.to_string())
+    })
+}
+
+/// Reject replacement characters and non-text controls, but keep user-entered line breaks,
+/// tabs, emoji joiners and invisible marks in manual names.
+pub fn looks_corrupt_title(s: &str) -> bool {
+    s.contains('\u{FFFD}')
+        || s.chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
 }
 
 #[cfg(test)]
@@ -845,6 +844,45 @@ mod tests {
         ));
         assert!(!looks_corrupt_title("My Custom Name (Mod v1.2)™"));
         assert_eq!(valid_cached_title("  My Name \n"), Some("My Name"));
+    }
+
+    #[test]
+    fn manual_multiline_and_unicode_names_are_preserved() {
+        assert!(looks_corrupt_title("abc\u{FFFD}def"));
+        assert!(looks_corrupt_title("\u{FFFD}"));
+        for name in [
+            "Sample Adventure",
+            "范例冒险：山谷回响",
+            "サンプルアドベンチャー\u{3000}谷の響き",
+            "My Custom Name (Mod v1.2)™",
+            "Family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // an emoji made of three
+            "Super\u{00AD}Sample",
+            "می\u{200C}خواهم",
+            "First line\nsecond line",
+        ] {
+            assert!(!looks_corrupt_title(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_an_earlier_version_wrote_is_known() {
+        // two titles compress to less than 256 bytes: the size's high byte is the NUL that ended the old « name »
+        let small = format1_nacp(&[(0, b"Sample Adventure"), (3, b"Aventure")], true);
+        let size = u16::from_le_bytes([small[0], small[1]]);
+        assert!(size < 256, "{size}");
+        if let Some(wrong) = title_before_0_2_8(&small) {
+            assert!(!display_titles(&small).contains(&wrong), "{wrong}");
+        }
+        // the sizes that are a plain letter gave that letter
+        let mut letter = small.clone();
+        letter[0..2].copy_from_slice(&[b'C', 0]);
+        assert_eq!(title_before_0_2_8(&letter).as_deref(), Some("C"));
+        // a plain table was read right
+        let plain = format0_nacp(&[(2, "サンプル".as_bytes())]);
+        assert_eq!(title_before_0_2_8(&plain).as_deref(), Some("サンプル"));
+        assert_eq!(title_before_0_2_8(&[]), None);
+        assert!(display_titles(&[1, 0]).is_empty());
+        assert_eq!(display_titles(&small), ["Sample Adventure", "Aventure"]);
     }
 
     #[test]

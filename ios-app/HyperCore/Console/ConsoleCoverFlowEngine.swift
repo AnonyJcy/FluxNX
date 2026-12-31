@@ -696,8 +696,9 @@ struct ConsoleCoverFlowDeck: View {
         .contextMenu {
             ItemMenu(item: item)
         }
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(displayTitle)
-        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
     }
 
     // MARK: Drag & Trackpad Physics

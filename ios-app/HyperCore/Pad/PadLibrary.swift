@@ -21,24 +21,7 @@ struct PadLibrary: View {
     @State private var filter: LibraryView.LibraryFilter = .all
     @State private var sortMode: LibrarySort = LibrarySort(rawValue: UIPrefs.librarySort) ?? .recent
 
-    private var filteredItems: [ShelfItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = items.filter { item in
-            let matchFilter: Bool = {
-                switch filter {
-                case .all: return true
-                case .ready: return item.state == .built
-                case .switch2: return item.kind == "NUP" || (item.titleId?.uppercased().hasPrefix("04") ?? false)
-                case .unbuilt: return item.state == .notBuilt || item.state == .paused
-                }
-            }()
-            guard matchFilter else { return false }
-            if q.isEmpty { return true }
-            return item.name.localizedCaseInsensitiveContains(q)
-                || (item.titleId?.localizedCaseInsensitiveContains(q) ?? false)
-        }
-        return Shelf.sort(filtered, by: sortMode)
-    }
+    private var filteredItems: [ShelfItem] { LibraryView.shown(items, filter: filter, search: searchText, sort: sortMode) }
 
     var body: some View {
         let _ = shelf.prefsVersion
@@ -46,7 +29,7 @@ struct PadLibrary: View {
         let pool = shown.isEmpty ? items : shown
         let hero = pool.first { $0.id == selectedID } ?? pool[0]
         VStack(alignment: .leading, spacing: 24) {
-            heroBlock(hero)
+            if !shown.isEmpty { heroBlock(hero) }
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(Theme.muted)
@@ -66,43 +49,7 @@ struct PadLibrary: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
                 .frame(maxWidth: 280)
 
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        Menu {
-                            ForEach(LibrarySort.allCases) { m in
-                                Button {
-                                    sortMode = m
-                                    UIPrefs.librarySort = m.rawValue
-                                } label: {
-                                    if sortMode == m { Label(m.title, systemImage: "checkmark") } else { Text(m.title) }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.arrow.down").font(.system(size: 11, weight: .semibold))
-                                Text(sortMode.title).font(Theme.body(12, .semibold))
-                            }
-                            .foregroundStyle(Theme.text)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Capsule().fill(Theme.raised))
-                        }
-                        ForEach(LibraryView.LibraryFilter.allCases) { f in
-                            let on = filter == f
-                            Button { filter = f } label: {
-                                Text(f.title)
-                                    .font(Theme.body(12, .semibold))
-                                    .foregroundStyle(on ? Theme.onAccent : Theme.text.opacity(0.8))
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(Capsule().fill(on ? Theme.accent : Theme.surface))
-                            }
-                            .buttonStyle(.plain)
-                            .consoleTarget("lib.pad.flt.\(f.rawValue)", layer: .library, radius: 14) {
-                                filter = f
-                            }
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
+                LibraryChips(filter: $filter, sortMode: $sortMode)
             }
             SectionLabel(title: "Tous les jeux", trailing: String(shown.count))
             if shown.isEmpty {
@@ -157,6 +104,8 @@ struct PadLibrary: View {
             .consoleTarget("lib.pad.hero", layer: .library, radius: 22) {
                 shelf.sheet = item
             }
+            .accessibilityLabel(ChineseGameTitleDB.displayName(for: item))
+            .accessibilityAddTraits(.isButton)
     }
 
     private func text(_ item: ShelfItem, palette: CoverPalette) -> some View {

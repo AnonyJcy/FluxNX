@@ -20,6 +20,18 @@ enum GameTitleFormatter {
         options: [.caseInsensitive]
     )
 
+    private static let parenthesisRegex = try? NSRegularExpression(pattern: #"\(([^)]*)\)"#, options: [])
+
+    /// Letters with dots between them ("A.I.", "U.S.A."), kept as they are by `replaceSeparatorDots`.
+    private static let initialismRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9])[A-Za-z]\.(?:[A-Za-z]\.)+"#, options: [])
+
+    /// `cleanTitle` by raw name: the shelf asks for the same names at every rebuild.  `NSCache` is safe from any thread, bounded, and compares the names byte for byte.
+    private static let cleaned: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 8192
+        return c
+    }()
+
     /// Extracts a 16-hex-digit Switch title ID (`0100...` / `0400...`) from brackets, parentheses,
     /// or bare alphanumeric-bounded positions.
     static func titleId(in name: String) -> String? {
@@ -37,31 +49,22 @@ enum GameTitleFormatter {
         return nil
     }
 
-    /// True when a cached display title (`name.txt`) clearly contains decoding corruption
-    /// (Unicode replacement characters or embedded control characters). Conservative so valid
-    /// manual names in any script are never rejected.
+    /// Mirrors hc_core::nacp::looks_corrupt_title: keep tabs, line breaks, emoji joiners and invisible marks.
     static func isCorruptTitle(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.contains("\u{FFFD}") || t.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        s.unicodeScalars.contains { c in
+            c == "\u{FFFD}" || (c.properties.generalCategory == .control && c != "\r" && c != "\n" && c != "\t")
+        }
     }
 
-    /// Trimmed cached title when non-empty and not corrupt; nil otherwise.
+    /// The cached title without the spaces around it; nil when it is empty or misread.
     static func validCachedTitle(_ raw: String?) -> String? {
-        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !t.isEmpty,
-              !isCorruptTitle(t) else { return nil }
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, !isCorruptTitle(t) else { return nil }
         return t
     }
 
-    /// True when `name.txt` should be updated from a localized NACP candidate:
-    /// - empty or corrupt `name.txt`, OR
-    /// - `name.txt` matches `name.auto` (untouched auto-generated title) and the candidate changed.
-    /// Valid manual renames and pre-existing valid names without `name.auto` are never overwritten.
-    static func shouldRefreshAutoTitle(current: String?, autoMarker: String?, localizedCandidate: String?) -> Bool {
-        guard let candidate = validCachedTitle(localizedCandidate) else { return false }
-        guard let cur = validCachedTitle(current) else { return true }
-        guard let marker = validCachedTitle(autoMarker), cur == marker else { return false }
-        return cur != candidate
+    /// The game's titles in the other languages: `name.auto` after its first line, which is the title the app wrote (`ibuilder_pipeline::profile::AUTO_NAME_FILE`).
+    static func otherTitles(auto: String?) -> [String] {
+        (auto ?? "").split(whereSeparator: \.isNewline).dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     /// Extracts a dotted version tag such as `"v4.0.0"` or `"v1.2"` from a raw filename/title.
@@ -81,6 +84,13 @@ enum GameTitleFormatter {
     /// - `"South Park The Fractured but Whole (14.10 GB)"` -> `"South Park The Fractured but Whole"`
     /// - `"Hollow Knight [0100633007D48000][v0]"` -> `"Hollow Knight"`
     static func cleanTitle(_ raw: String) -> String {
+        if let done = cleaned.object(forKey: raw as NSString) { return done as String }
+        let title = cleanTitleUncached(raw)
+        cleaned.setObject(title as NSString, forKey: raw as NSString)
+        return title
+    }
+
+    private static func cleanTitleUncached(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return raw }
 
@@ -133,7 +143,7 @@ enum GameTitleFormatter {
     }
 
     private static func stripMetadataParentheses(_ input: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"\(([^)]*)\)"#, options: []) else {
+        guard let regex = parenthesisRegex else {
             return input
         }
         let ns = input as NSString
@@ -183,7 +193,7 @@ enum GameTitleFormatter {
         let ellipsisToken = "\u{E000}"
         var s = input.replacingOccurrences(of: "...", with: ellipsisToken)
         var initialisms: [String] = []
-        if let regex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9])[A-Za-z]\.(?:[A-Za-z]\.)+"#, options: []) {
+        if let regex = initialismRegex {
             let ns = s as NSString
             let matches = regex.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
             for (idx, m) in matches.reversed().enumerated() {

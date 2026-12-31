@@ -18,6 +18,8 @@
 
 - [引擎宿主与补丁](ENGINE.md)：两套补丁的关系、重建流程、测试与 `DM_*` 选项。
 - [同步上游引擎](ENGINE-UPSTREAM-SYNC.md)（FR）与[引擎及配置包更新](HOST-OTA.md)（FR）。
+- [格式读取器更新](OTA-READERS.md)（FR）：解释器、工具和签名包。
+- [引擎加速选项](ENGINE-ACCEL.md)、[MSAA 解析优化](ENGINE-LOOKAHEAD.md)与[无内存渲染验证](MEMORYLESS-PROOF.md)（FR）。
 - [获取游戏配置](UPSTREAM-PROFILES.md)与[单款游戏调优](PERFORMANCE-TUNING.md)（FR）。
 - [着色器预备](SHADERS-PREPARE.md)（FR）：启动前编译、缓存复用与验证方法。
 

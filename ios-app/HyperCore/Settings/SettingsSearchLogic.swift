@@ -6,7 +6,7 @@ enum SettingsToolGroup: String, CaseIterable, Hashable {
 
     static func containing(_ anchor: String) -> Self? {
         switch anchor {
-        case "profils", "packs", "moteur": return .online
+        case "profils", "packs", "moteur", "lecteurs": return .online
         case "stockage", "sauvegardes": return .storage
         case "signature", "certificat", "export": return .signing
         case "accessibilite", "games", "console", "icloud": return .system

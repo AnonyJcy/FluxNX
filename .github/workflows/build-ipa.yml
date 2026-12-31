@@ -6,7 +6,7 @@ name: Build IPA
 #   gh workflow run build-ipa.yml --ref dev -f tag=v1.0.0         build only; no release or git tag
 #
 # What is built here and what is not:
-#   * built from this repository: the Rust core (scripts/build-ios-ffi.sh), the C shim with zsign / OpenSSL / zstd / SPIRV-Cross / glslang (scripts/fetch-deps.sh --app-only, all pinned by
+#   * built from this repository: the Rust core (scripts/build-ios-ffi.sh), the C shim with zsign / OpenSSL / SPIRV-Cross / glslang (scripts/fetch-deps.sh --app-only, all pinned by
 #     sha256), the SwiftUI app (xcodegen + xcodebuild), the bundle, the signatures (ldid), the checks (scripts/verify-ipa.sh, scripts/check-no-spawn.sh);
 #   * prebuilt, pinned by sha256 in sidestore/engine-inputs.env: the engine host dylib, the Ryujinx shader bridge, the engine's game tables and host sources, the shared-font stand-ins
 #     (scripts/make-engine-inputs.sh on the maintainer's Mac, scripts/fetch-engine-inputs.sh here). The host takes hours and the engine's own toolchain to build.
@@ -53,6 +53,8 @@ env:
   RUST_TOOLCHAIN: "1.100.0"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Keep all available pipeline seed lists offline, including games without a profile.
+  SEED_LISTS_IN_IPA: "1"
 
 jobs:
   build:
@@ -131,18 +133,27 @@ jobs:
         with:
           save-if: false
 
-      - name: App dependencies (zsign, OpenSSL, zstd, SPIRV-Cross, glslang)
+      - name: App dependencies (zsign, OpenSSL, SPIRV-Cross, glslang)
         run: scripts/fetch-deps.sh device --app-only
 
       - name: Engine inputs (pinned archive, or fallback to verified matching upstream IPA)
         run: |
           set -euo pipefail
-          if scripts/fetch-engine-inputs.sh; then
+          . sidestore/engine-inputs.env
+          RUST_CHAIN="$(awk 'NF && !/^#/ {print $1; exit}' scripts/rust-shader-chain.txt)"
+          if [ "$ENGINE_INPUTS_TAG" = "engine-inputs-$RUST_CHAIN" ] && scripts/fetch-engine-inputs.sh; then
             echo "IBUILDER_ENGINE_NEXT_DM=$PWD/target/engine-inputs/engine" >> "$GITHUB_ENV"
             exit 0
           fi
-          . sidestore/engine-inputs.env
-          echo "::warning::pinned engine-inputs archive unavailable; extracting engine from Absenti/iBuilder v${ENGINE_IPA_VERSION}"
+          # A release binary cannot include local patch or bridge changes. Never
+          # generate a matching receipt for a different set of sources.
+          [ "$(git rev-parse HEAD:engine-patches-next)" = "$ENGINE_IPA_PATCH_TREE" ] &&
+          [ "$(git rev-parse HEAD:shader-bridge)" = "$ENGINE_IPA_BRIDGE_TREE" ] &&
+          [ "$(git rev-parse HEAD:scripts/build-shader-bridge.sh)" = "$ENGINE_IPA_BRIDGE_SCRIPT" ] &&
+          git diff --quiet HEAD -- engine-patches-next shader-bridge scripts/build-shader-bridge.sh || {
+            echo "::error::engine sources differ from the pinned upstream release; rebuild and pin matching engine inputs"; exit 1;
+          }
+          echo "Extracting verified engine from Absenti/iBuilder v${ENGINE_IPA_VERSION}"
           DL="$PWD/target/deps/dl"; mkdir -p "$DL"
           IPA_URL="https://github.com/Absenti/iBuilder/releases/download/v${ENGINE_IPA_VERSION}/iBuilder-${ENGINE_IPA_VERSION}.ipa"
           curl -fsSL --retry 3 -o "$DL/base.ipa" "$IPA_URL"
@@ -153,13 +164,16 @@ jobs:
           unzip -q "$DL/base.ipa" 'Payload/HyperCore.app/host-prebuilt.dylib' 'Payload/HyperCore.app/HyperBuild.plist' 'Payload/HyperCore.app/Frameworks/RyujinxShaderBridge.framework/*' 'Payload/HyperCore.app/dm/*' -d "$X"
           APP_X="$X/Payload/HyperCore.app"
           CHAIN="$(plutil -extract shader_chain raw "$APP_X/HyperBuild.plist")"
-          RUST_CHAIN="$(grep -v '^#' "$PWD/scripts/rust-shader-chain.txt" | head -1 | tr -d '[:space:]')"
           [ "$CHAIN" = "$RUST_CHAIN" ] || { echo "::error::base IPA shader_chain '$CHAIN' != scripts/rust-shader-chain.txt '$RUST_CHAIN'"; exit 1; }
+          [ -s "$APP_X/dm/host/hooks.c" ] && [ -s "$APP_X/dm/games/settings.tsv" ] &&
+          compgen -G "$APP_X/dm/games/*/pso_manifest.tsv.gz" > /dev/null || {
+            echo "::error::missing host hooks, game settings or offline pipeline lists"; exit 1;
+          }
           cp "$APP_X/host-prebuilt.dylib" "$PWD/dist/host-next/host-prebuilt-loadable-ios.dylib"
           # Reuse engine patch manifest for this exact base release's untouched engine-patches-next/.
           {
             echo "# derived from verified Absenti/iBuilder v${ENGINE_IPA_VERSION} (shader_chain ${CHAIN})"
-            for p in "$PWD/engine-patches-next"/0[4567]*.patch; do
+            for p in "$PWD/engine-patches-next"/0[456789]*.patch "$PWD/engine-patches-next"/1[0-9][0-9][0-9]-*.patch; do
               [ -f "$p" ] && printf '  engine-patches/%s  %s\n' "$(basename "$p")" "$(shasum -a 256 "$p" | awk '{print $1}')"
             done
             for p in "$PWD/engine-patches-next/host"/00[0-9][0-9]-*.patch; do
@@ -233,6 +247,22 @@ jobs:
           path: ${{ env.IPA }}
           archive: false
           if-no-files-found: error
+          retention-days: 7
+
+      # Before the IPA goes out: without them no game finds its list. They are published by a person, once for each content (docs/RELEASE-PIPELINE.md): the file is this run's artifact then.
+      - name: The seed lists the app asks for are published
+        id: lists
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          games=("$RUNNER_TEMP"/app/Payload/*.app/dm/games)
+          if [ -f "${games[0]}/pso_lists.tsv" ]; then python3 -I scripts/seed-lists.py online "${games[0]}"; else echo "this app asks for none"; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.lists.outcome == 'failure'
+        with:
+          name: seed-lists
+          path: dist/seed-lists/
           retention-days: 7
 
       - name: Attach to the release and publish it
