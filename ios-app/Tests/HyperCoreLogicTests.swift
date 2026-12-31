@@ -7409,7 +7409,7 @@ private func testSecondReadingOfTheLaunchFixes() {
     // C-1.3, G-1.13
     checkOrder(hyperCoreSourceSlice("Library/Shelf.swift", from: "func play(_ item: ShelfItem", to: "private func goPlay("), "FlagDoctor.shared.playAsked()", "defer { if !startingPlay { givenUp() } }", "an abandoned test never runs the next « Jouer », and a refused one gives the settings back")
     let goPlay = hyperCoreSourceSlice("Library/Shelf.swift", from: "private func goPlay(", to: "func hide(_ item: ShelfItem)")
-    checkEqual(goPlay.components(separatedBy: "givenUp()\n").count, 5, "so does each refusal after the questions")
+    checkEqual(goPlay.components(separatedBy: "givenUp()\n").count, 6, "so does each refusal after the questions")
     check(goPlay.contains("guardPlay(g, cancelled: givenUp)") && goPlay.contains("gate(g.name, titleId: g.id, cancelled: givenUp)"), "and « Annuler » on either question")
     checkOrder(goPlay, "if prepareFirst {", "FlagDoctor.shared.withdrawUnstarted()", "and « Préparer d'abord »")
     let heat = hyperCoreSource("HyperCore/Engine/Heat.swift")

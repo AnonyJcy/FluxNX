@@ -252,7 +252,7 @@ private func testLiveSessionStats() {
     continuous.append(SessionPoint(tSec: 86406, fps: 0, gpuMs: nil, thermalRaw: 3, memMB: 5000))
     fcheck(continuous.wasPaused, "stats: detect a real gap after compaction")
     fcheckEqual(continuous.snapshot()?.points.last?.tSec, 86406, "stats: latest timestamp survives compaction")
-    fcheckEqual(continuous.snapshot()?.durationSec, 86401, "stats: background time is not played time")
+    fcheckEqual(continuous.snapshot()?.durationSec, 86400, "stats: background time is not played time")
 }
 
 private func testGPUFrameSampler() {

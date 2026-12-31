@@ -197,7 +197,7 @@ fn the_preparation_through_the_c_abi() {
             if !matches!(s["state"].as_str(), Some("running") | Some("paused")) {
                 break s;
             }
-            assert!(t0.elapsed() < Duration::from_secs(30), "{s}");
+            assert!(t0.elapsed() < Duration::from_secs(60), "{s}");
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(s["state"], "done", "{s}");

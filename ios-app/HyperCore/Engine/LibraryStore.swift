@@ -194,7 +194,7 @@ final class LibraryStore: ObservableObject {
                 self.games = scannedGames
                 self.imports = scannedImports
                 self.externals = scannedExternals
-                if !self.hasLoaded { self.hasLoaded = true }
+                self.hasLoaded = true
                 self.refreshCount &+= 1
                 if let localNames { SourceStore.shared.noteLocalGames(localNames) }
                 return true
