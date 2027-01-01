@@ -373,7 +373,7 @@ final class LibraryStore: ObservableObject {
             if keysReady == nil { keysReady = Engine.loadDirectKeys(reason: "bibliothèque") }
             return keysReady!
         }
-        let entries = files.compactMap { url in
+        let entries = files.compactMap { url -> ImportEntry? in
             // an unpacked dump folder dropped here (Files app, or moved out of Inbox): a game like a file
             if isDirectory(url) { return dumpEntry(url) }
             let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])

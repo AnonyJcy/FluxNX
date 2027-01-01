@@ -711,6 +711,13 @@ enum Saves {
     /// Every replacement of a live save goes through it (`restore`, `switchProfile`, `startBlankProfile`, `JKSV.importBackup`); « Jouer » waits for it.
     nonisolated static let liveSaveGate = SaveVault.LiveSaveGate()
 
+    /// Quit checks actual entries, not just the empty directories a game can create at boot.
+    nonisolated static func liveSaveEntries(_ titleID: String) -> [String] {
+        let slot = activeUser(for: titleID)
+        let folders = [liveSave(titleID, user: slot)] + (slot == 1 ? [deviceSave(titleID)] : [])
+        return folders.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }
+    }
+
     /// True when `titleID` holds live save data for `slot` (`save` / `save_userN`, plus `save_device` for slot 1).
     nonisolated static func hasLiveSaveData(_ titleID: String, user: Int? = nil) -> Bool {
         let fm = FileManager.default
