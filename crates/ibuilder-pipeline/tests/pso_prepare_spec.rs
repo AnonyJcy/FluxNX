@@ -509,7 +509,10 @@ fn startup_policy_is_independent_of_presets_and_preserves_the_archive() {
             fx.log.lines()
         );
         assert_eq!(fx.env.get("DM_FRAMEGEN_ENGINE").as_deref(), Some("auto"));
-        assert_eq!(fx.env.get("DM_PSO_PREPARE_TAIL").as_deref(), Some("0"));
+        assert_eq!(
+            fx.env.get("DM_PSO_PREPARE_TAIL").as_deref(),
+            Some(if want == "100" { "1" } else { "0" })
+        );
         assert_eq!(fs::read_to_string(dir.join("settings.tsv")).unwrap(), rows);
         assert_eq!(
             fs::read_to_string(dir.join("pso_user.tsv")).unwrap(),
@@ -525,11 +528,40 @@ fn startup_policy_is_independent_of_presets_and_preserves_the_archive() {
     write(fx.p(&format!("games/{TID}/settings.tsv")), "pso_head\t5\n");
     prepare_boot(&fx.ctx);
     assert_eq!(fx.env.get(VAR).as_deref(), Some("100"));
-    assert_eq!(fx.env.get("DM_PSO_PREPARE_TAIL").as_deref(), Some("0"));
+    assert_eq!(fx.env.get("DM_PSO_PREPARE_TAIL").as_deref(), Some("1"));
     let fx = game(Some(1954));
     write(fx.p("env.txt"), "DM_PSO_PREPARE_PERCENT=25\n");
     prepare_boot(&fx.ctx);
     assert_eq!(fx.env.get(VAR).as_deref(), Some("25"));
+}
+
+#[test]
+fn full_head_recovers_after_skip_without_overriding_explicit_tail_choices() {
+    for (rows, env, cfg, expected) in [
+        ("", "", "", "1"),
+        ("", "", "100", "1"),
+        ("prewarm\toff\n", "", "", "0"),
+        ("prewarm\tuser\n", "", "", "user"),
+        ("", "DM_PSO_PREPARE_TAIL=0\n", "", "0"),
+        ("", "DM_PSO_PREPARE_PERCENT=5\n", "100", "0"),
+    ] {
+        let mut fx = game(Some(400));
+        set_app_prepare_mode(&fx, "all");
+        write(
+            fx.p(&format!("games/{TID}/settings.tsv")),
+            format!("DM_PRESET\tbalanced\n{rows}"),
+        );
+        write(fx.p("env.txt"), env);
+        if !cfg.is_empty() {
+            fx.set_cfg("pso_prepare_percent", cfg);
+        }
+        prepare_boot(&fx.ctx);
+        assert_eq!(
+            fx.env.get("DM_PSO_PREPARE_TAIL").as_deref(),
+            Some(expected),
+            "rows={rows:?} env={env:?} cfg={cfg}"
+        );
+    }
 }
 
 #[test]

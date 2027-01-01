@@ -992,6 +992,21 @@ fn app_setting_value(path: &Path, key: &str) -> Option<String> {
     found
 }
 
+/// Mirror the app's global pipeline choice, including upgrades that still use global_pso_head.
+fn exported_pipeline_mode(path: &Path) -> Option<String> {
+    if let Some(mode) = app_setting_value(path, "pipeline_prepare_mode")
+        && matches!(mode.as_str(), "none" | "5" | "base" | "all")
+    {
+        return Some(mode);
+    }
+    match app_setting_value(path, "global_pso_head").as_deref() {
+        Some("5") => Some("5".into()),
+        Some("auto") => Some("base".into()),
+        Some("100") => Some("all".into()),
+        _ => None,
+    }
+}
+
 /// A `key<TAB>value` row of the app's `gameapp.settings.tsv` that says on (`1`, `on`, `yes`, `true`; a `#` comment after the value is not read)
 fn app_setting_on(path: &Path, key: &str) -> bool {
     app_setting_value(path, key).is_some_and(|v| matches!(v.as_str(), "1" | "on" | "yes" | "true"))
@@ -1915,10 +1930,7 @@ pub fn plan(req: &Request<'_>) -> Result<Plan> {
         kv("gl_capture", "on");
     }
     // Réglages › Build › « Préparation des pipelines » (`pipeline_prepare_mode`): carried into the exported app
-    if let Some(prep) =
-        app_setting_value(&docs.join("gameapp.settings.tsv"), "pipeline_prepare_mode")
-        && matches!(prep.as_str(), "none" | "base" | "all")
-    {
+    if let Some(prep) = exported_pipeline_mode(&docs.join("gameapp.settings.tsv")) {
         kv("pipeline_prepare", &prep);
     }
     kv(
@@ -3321,6 +3333,20 @@ mod tests {
             app_setting_value(&p, "pipeline_prepare_mode").as_deref(),
             Some("none")
         );
+        for mode in ["none", "5", "base", "all"] {
+            fs::write(
+                &p,
+                format!("global_pso_head\tauto\npipeline_prepare_mode\t{mode} # chosen\n"),
+            )
+            .unwrap();
+            assert_eq!(exported_pipeline_mode(&p).as_deref(), Some(mode));
+        }
+        for (legacy, expected) in [("5", "5"), ("auto", "base"), ("100", "all")] {
+            fs::write(&p, format!("global_pso_head\t{legacy}\n")).unwrap();
+            assert_eq!(exported_pipeline_mode(&p).as_deref(), Some(expected));
+        }
+        fs::write(&p, "pipeline_prepare_mode\tinvalid\n").unwrap();
+        assert_eq!(exported_pipeline_mode(&p), None);
         let _ = fs::remove_dir_all(&root);
     }
 }

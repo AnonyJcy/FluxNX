@@ -4857,6 +4857,13 @@ private func testEnvironmentOrderingAndInGameLiveSettings() {
     }
     check(hyperCoreSourceSlice("Engine/ChainRunner.swift", from: "private func prepareReassembly(", to: "return why == nil").contains("await BuildSlots.ensureActive(titleID: tid)"),
           "…which prepareReassembly does")
+    let request = hyperCoreSourceSlice("Library/GameSheet.swift", from: "private func startReassembly(", to: "private func finishReassembly(")
+    checkOrder(request, "if let why = ChainRunner.startBlocker", "reassembling = true", "a refused action never marks the sheet busy")
+    check(request.contains("feedback = (why, false)") && request.contains("chain.resignFramework(for: id, onComplete: finishReassembly)")
+          && request.contains("chain.reassembleHost(for: id, onComplete: finishReassembly)"), "both actions report the blocker and own their completion")
+    let result = hyperCoreSourceSlice("Library/GameSheet.swift", from: "private func finishReassembly(", to: "private func refreshIdentityState(")
+    check(result.contains("let ok = rc == 0") && result.contains("reassembling = false") && result.contains("resigningCert = false"),
+          "reset both states on completion and use only this request's result")
 }
 
 // MARK: - App identity and BackgroundTaskIDs (G-1.20)

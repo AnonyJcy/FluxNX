@@ -1186,7 +1186,8 @@ pub(crate) fn startup_prewarm(
 }
 
 /// After explicit settings, one-shot requests and env files, before performance presets.
-/// With a full head there is no batch left for background workers. Keep stall recovery.
+/// A complete head leaves no work. With engine 1056 the tail is also the recovery
+/// path for a skipped or stalled full head, unless the player chose otherwise.
 pub(crate) fn apply_startup_prewarm(ctx: &Ctx) {
     let Some(tid) = ctx.title_id() else { return };
     const KEY: &str = "DM_PSO_PREPARE_PERCENT";
@@ -1204,8 +1205,13 @@ pub(crate) fn apply_startup_prewarm(ctx: &Ctx) {
         ctx.env.set(KEY, &p.to_string());
         ctx.log(&format!("startup prewarm: {tid} {KEY}={p}"));
     }
-    if ctx.env.get(KEY).as_deref() == Some("100") && ctx.env.get("DM_PSO_PREPARE_TAIL").is_none() {
-        ctx.env.set("DM_PSO_PREPARE_TAIL", "0");
+    let percent = ctx.env.get(KEY).filter(|s| !s.trim().is_empty());
+    let full = percent
+        .as_deref()
+        .or_else(|| ctx.cfg.get_nonempty("pso_prepare_percent"))
+        .is_some_and(|v| v.trim().parse::<u32>() == Ok(100));
+    if full && ctx.env.get("DM_PSO_PREPARE_TAIL").is_none() {
+        ctx.env.set("DM_PSO_PREPARE_TAIL", "1");
     }
 }
 

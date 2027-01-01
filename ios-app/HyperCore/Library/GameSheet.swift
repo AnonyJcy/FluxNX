@@ -464,7 +464,9 @@ struct GameSheet: View {
                     reload()
                     refreshCloudConflict()
                 }
-                .onChange(of: chain.running, handleChainRunningChange)
+                .onChange(of: chain.running) { _, running in
+                    if running { certImportedAfterFailure = false }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: CloudSavesBookmark.stateDidChange).receive(on: DispatchQueue.main)) { _ in
                     cloudProbeGen &+= 1
                     if !ExportedGame.isPlayer && CloudSavesBookmark.hasBookmark && !id.isEmpty {
@@ -1291,7 +1293,7 @@ struct GameSheet: View {
                     .accessibilityIdentifier("game-reassemble-refused")
                 if hasIdentity, !ExportedGame.isPlayer {
                     Hairline()
-                    Button { guard !chain.running else { return }; resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+                    Button { startReassembly(resign: true) } label: {
                         ListRow(title: "Re-signer le jeu (nouveau .p12)", value: chain.running && resigningCert ? "en cours…" : nil, symbol: "signature", chevron: false,
                                 caption: "Re-signe uniquement le framework du jeu avec ton certificat .p12 actuel en quelques secondes, sans toucher au moteur ni aux shaders.")
                     }
@@ -1300,7 +1302,7 @@ struct GameSheet: View {
                 }
             } else if isBuilt, !id.isEmpty {
                 Hairline()
-                Button { guard !chain.running else { return }; reassembling = true; chain.reassembleHost(for: id) } label: {
+                Button { startReassembly(resign: false) } label: {
                     ListRow(title: "Réassembler le moteur", value: chain.running && reassembling && !resigningCert ? "en cours…" : nil, symbol: "bolt.shield", chevron: false,
                             caption: "Refait seulement le fichier du moteur de ce jeu, avec le moteur actif : plus rapide qu'une reconstruction, rien d'autre n'est retraité.")
                 }
@@ -1308,7 +1310,7 @@ struct GameSheet: View {
                 .accessibilityIdentifier("game-reassemble")
                 if hasIdentity, !ExportedGame.isPlayer {
                     Hairline()
-                    Button { guard !chain.running else { return }; resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+                    Button { startReassembly(resign: true) } label: {
                         ListRow(title: "Re-signer le jeu (nouveau .p12)", value: chain.running && resigningCert ? "en cours…" : nil, symbol: "signature", chevron: false,
                                 caption: "Re-signe uniquement le framework du jeu avec ton certificat .p12 actuel en quelques secondes, sans toucher au moteur ni aux shaders.")
                     }
@@ -1338,7 +1340,7 @@ struct GameSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("game-export-only")
             if canResignNow {
-                Button { resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+                Button { startReassembly(resign: true) } label: {
                     Label(chain.running && resigningCert ? "Re-signature en cours…" : "Re-signer avec le .p12", systemImage: "signature")
                         .font(Theme.body(13, .semibold))
                         .foregroundStyle(Theme.text)
@@ -1368,7 +1370,7 @@ struct GameSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             certQuickImportRow()
         } else if certBuildFailure && certImportedAfterFailure && isBuilt && resolvedItem.state == .built && hasIdentity && !certHealth.isProblem && !id.isEmpty {
-            Button { resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+            Button { startReassembly(resign: true) } label: {
                 Label(chain.running && resigningCert ? "Re-signature en cours…" : "Re-signer le jeu (nouveau .p12)", systemImage: "signature")
                     .font(Theme.body(13, .semibold))
                     .foregroundStyle(Theme.text)
@@ -1572,17 +1574,28 @@ struct GameSheet: View {
         .accessibilityIdentifier("game-cert-quick-import")
     }
 
-    private func handleChainRunningChange(_ oldValue: Bool, _ running: Bool) {
-        _ = oldValue
-        if running {
-            certImportedAfterFailure = false
+    // Use this request's completion, not the next transition of the shared chain to idle.
+    private func startReassembly(resign: Bool) {
+        guard !chain.running, !ExportedGame.isPlayer else { return }
+        if let why = ChainRunner.startBlocker {
+            feedback = (why, false)
             return
         }
-        guard reassembling else { return }
+        feedback = nil
+        resigningCert = resign
+        reassembling = true
+        if resign {
+            chain.resignFramework(for: id, onComplete: finishReassembly)
+        } else {
+            chain.reassembleHost(for: id, onComplete: finishReassembly)
+        }
+    }
+
+    private func finishReassembly(_ rc: Int32) {
         let wasResign = resigningCert
         reassembling = false
         resigningCert = false
-        let ok = chain.lastRC == 0
+        let ok = rc == 0
         let why = chain.lastResult.isEmpty ? String(localized: "voir les logs") : chain.lastResult
         if wasResign {
             refreshIdentityState()
